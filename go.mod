@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/vbauerster/mpb/v8 v8.17.0
+	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.49.0
 )
 
