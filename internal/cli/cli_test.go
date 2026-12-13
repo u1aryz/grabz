@@ -57,12 +57,10 @@ func TestUsageErrorIsJSONWhenRequested(t *testing.T) {
 	}
 }
 
-func TestRemuxNotImplementedExitsOne(t *testing.T) {
-	for _, args := range [][]string{{"--remux"}} {
-		code, _, errOut := run(append(args, "http://127.0.0.1:1/v.m3u8")...)
-		if code != 1 || !strings.Contains(errOut, "not implemented yet") {
-			t.Errorf("%v: code=%d stderr=%q", args, code, errOut)
-		}
+func TestRemuxWithoutFFmpegExitsFiveBeforeNetwork(t *testing.T) {
+	code, _, errOut := run("--remux", "--ffmpeg", "/nonexistent/ffmpeg", "http://127.0.0.1:1/v.m3u8")
+	if code != 5 || !strings.Contains(errOut, "ffmpeg") {
+		t.Errorf("code=%d stderr=%q", code, errOut)
 	}
 }
 

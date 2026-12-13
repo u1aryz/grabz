@@ -1,0 +1,73 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/u1aryz/grabz/internal/hls"
+	"github.com/u1aryz/grabz/internal/progress"
+)
+
+var errNoLiveSegments = errors.New("the live stream ended before any segment was recorded")
+
+// fetchTracks downloads all tracks concurrently into their raw files. Tracks share one
+// limiter so the requests in flight stay within -j. A live recording ends on ENDLIST,
+// --duration or SIGINT, and any of these is success.
+func (s *session) fetchTracks(ctx context.Context, tracks []*hlsTrack, live bool) error {
+	size := s.opts.Concurrency
+	if live {
+		// Each track downloads one segment at a time.
+		if size > len(tracks) {
+			s.rep.Warn(fmt.Sprintf("live recording downloads one segment at a time per track; ignoring -j %d", size))
+			size = len(tracks)
+		}
+		if s.opts.Duration > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, s.opts.Duration)
+			defer cancel()
+		}
+	}
+	limiter := hls.NewLimiter(size)
+
+	g, gctx := errgroup.WithContext(ctx)
+	for _, t := range tracks {
+		total := progress.Unknown
+		if !live {
+			total = len(t.media.Segments)
+		}
+		t.track = s.rep.Track(t.name, progress.Unknown, total)
+		g.Go(func() error { return s.fetchTrack(gctx, t, limiter, live) })
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	if live && tracks[0].written == 0 {
+		return errNoLiveSegments
+	}
+	for _, t := range tracks {
+		t.track.Finish()
+	}
+	return nil
+}
+
+func (s *session) fetchTrack(ctx context.Context, t *hlsTrack, limiter *hls.Limiter, live bool) error {
+	f, err := t.target.Create()
+	if err != nil {
+		return err
+	}
+	if live {
+		t.written, err = hls.Record(ctx, s.client, t.media, f, hls.LiveOptions{
+			Limiter: limiter, Track: t.track,
+			Warn: func(msg string) { s.rep.Warn(t.name + ": " + msg) },
+		})
+	} else {
+		err = hls.Download(ctx, s.client, t.media, f, hls.DownloadOptions{Limiter: limiter, Track: t.track})
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}

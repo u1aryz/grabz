@@ -359,19 +359,6 @@ func TestHLSExtensionMismatch(t *testing.T) {
 	}
 }
 
-func TestHLSLiveAndRemuxNotImplemented(t *testing.T) {
-	files, _ := segs("seg", ".ts", 2)
-	files["/index.m3u8"] = strings.Replace(mediaPlaylist(2, "seg", ".ts", ""), "#EXT-X-ENDLIST\n", "", 1)
-	srv := newHLSServer(t, 0, files)
-	out := filepath.Join(t.TempDir(), "v.ts")
-	if res := run(t, srv, out); res.code != 1 || !strings.Contains(res.stderr, "not implemented") {
-		t.Fatalf("live: code=%d stderr=%s", res.code, res.stderr)
-	}
-	if res := run(t, srv, out, "--remux"); res.code != 1 {
-		t.Fatalf("remux: code=%d", res.code)
-	}
-}
-
 func TestHLSJSONEvents(t *testing.T) {
 	files, want := segs("seg", ".ts", 8)
 	files["/index.m3u8"] = mediaPlaylist(8, "seg", ".ts", "")

@@ -9,6 +9,7 @@ import (
 	"github.com/u1aryz/grabz/internal/hls"
 	"github.com/u1aryz/grabz/internal/httpx"
 	"github.com/u1aryz/grabz/internal/outfile"
+	"github.com/u1aryz/grabz/internal/remux"
 )
 
 func TestClassify(t *testing.T) {
@@ -24,7 +25,7 @@ func TestClassify(t *testing.T) {
 		{"http", fmt.Errorf("x: %w", &httpx.Error{URL: "u", Status: 500}), 3, "http"},
 		{"unsupported", fmt.Errorf("x: %w", &hls.UnsupportedError{Reason: "SAMPLE-AES"}), 4, "unsupported"},
 		{"canceled", fmt.Errorf("x: %w", context.Canceled), 130, "interrupted"},
-		{"not implemented", &NotImplementedError{Feature: "hls"}, 1, "internal"},
+		{"remux", fmt.Errorf("x: %w", &remux.Error{Msg: "ffmpeg failed"}), 5, "remux"},
 		{"other", errors.New("boom"), 1, "internal"},
 	} {
 		code, kind := Classify(c.err)

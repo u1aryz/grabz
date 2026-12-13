@@ -60,8 +60,3 @@ func (e *UsageError) Error() string { return e.Msg }
 func Usagef(format string, args ...any) error {
 	return &UsageError{Msg: fmt.Sprintf(format, args...)}
 }
-
-// NotImplementedError reports a feature that is not built yet.
-type NotImplementedError struct{ Feature string }
-
-func (e *NotImplementedError) Error() string { return e.Feature + " is not implemented yet" }

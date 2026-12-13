@@ -7,6 +7,7 @@ import (
 	"github.com/u1aryz/grabz/internal/hls"
 	"github.com/u1aryz/grabz/internal/httpx"
 	"github.com/u1aryz/grabz/internal/outfile"
+	"github.com/u1aryz/grabz/internal/remux"
 )
 
 // Exit codes.
@@ -39,6 +40,7 @@ var errorTable = []errorClass{
 	{isType[*outfile.ExistsError], ExitUsage, "usage"},
 	{isType[*httpx.Error], ExitHTTP, "http"},
 	{isType[*hls.UnsupportedError], ExitUnsupported, "unsupported"},
+	{isType[*remux.Error], ExitRemux, "remux"},
 }
 
 // Classify returns the exit code and error event code for err.

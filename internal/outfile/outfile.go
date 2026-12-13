@@ -48,6 +48,10 @@ func New(final string, force bool) (*Target, error) {
 	return &Target{Final: final, Part: final + ".part"}, nil
 }
 
+// Scratch returns a Target for an intermediate file that is never committed, such as
+// the raw audio track that --remux merges into the final file. Cleanup removes it.
+func Scratch(part string) *Target { return &Target{Part: part} }
+
 // Create opens the temp file for reading and writing, truncating it.
 func (t *Target) Create() (*os.File, error) {
 	return os.OpenFile(t.Part, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644) //nolint:gosec // output path is chosen by the user

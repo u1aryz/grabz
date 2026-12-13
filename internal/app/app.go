@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/u1aryz/grabz/internal/httpx"
 	"github.com/u1aryz/grabz/internal/outfile"
 	"github.com/u1aryz/grabz/internal/progress"
+	"github.com/u1aryz/grabz/internal/remux"
 )
 
 // ErrInterrupted is returned when the user interrupts a download.
@@ -42,9 +44,26 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	return err
 }
 
+// session carries what the steps of one download share.
+type session struct {
+	opts   Options
+	client *httpx.Client
+	rep    progress.Reporter
+	stdout io.Writer
+	// ffmpeg is the located executable, set only with --remux.
+	ffmpeg string
+}
+
 func run(ctx context.Context, opts Options, rep progress.Reporter, stdout io.Writer) error {
-	if opts.Remux {
-		return &NotImplementedError{Feature: "--remux"}
+	s := &session{opts: opts, rep: rep, stdout: stdout}
+	if opts.Remux && !opts.List {
+		if opts.Output != "" && filepath.Ext(opts.Output) == "" {
+			return Usagef("--remux needs an extension on -o %q to pick the container (for example .mp4 or .mkv)", opts.Output)
+		}
+		var err error
+		if s.ffmpeg, err = remux.Locate(opts.FFmpeg); err != nil {
+			return err
+		}
 	}
 	if opts.Output != "" && !opts.List {
 		if err := outfile.Check(opts.Output, opts.Force); err != nil {
@@ -56,6 +75,7 @@ func run(ctx context.Context, opts Options, rep progress.Reporter, stdout io.Wri
 		Headers: opts.Headers, Referer: opts.Referer, UserAgent: opts.UserAgent,
 		Retries: opts.Retries, Timeout: opts.Timeout,
 	})
+	s.client = client
 
 	kind := opts.Type
 	if kind == KindAuto && hasPlaylistExt(opts.URL) {
@@ -78,19 +98,17 @@ func run(ctx context.Context, opts Options, rep progress.Reporter, stdout io.Wri
 		}
 	}
 	if kind == KindHLS {
-		return downloadHLS(ctx, opts, client, rep, stdout)
+		return s.downloadHLS(ctx)
 	}
 	if opts.List {
 		return Usagef("--list needs an HLS playlist, but %s is not one", opts.URL)
 	}
-	return downloadDirect(ctx, opts, client, rep, info)
+	return s.downloadDirect(ctx, info)
 }
 
-func downloadDirect(ctx context.Context, opts Options, client *httpx.Client, rep progress.Reporter, info direct.Info) error {
-	final := opts.Output
-	if final == "" {
-		final = outfile.DefaultStem(opts.URL, time.Now()) + outfile.DirectExt(opts.URL, info.ContentType)
-	}
+func (s *session) downloadDirect(ctx context.Context, info direct.Info) error {
+	opts, rep := s.opts, s.rep
+	final := s.finalPath(outfile.DirectExt(opts.URL, info.ContentType))
 	target, err := outfile.New(final, opts.Force)
 	if err != nil {
 		return err
@@ -113,19 +131,58 @@ func downloadDirect(ctx context.Context, opts Options, client *httpx.Client, rep
 	if err != nil {
 		return err
 	}
-	err = direct.Download(ctx, client, opts.URL, info, f, direct.Options{Concurrency: concurrency, Track: track})
+	err = direct.Download(ctx, s.client, opts.URL, info, f, direct.Options{Concurrency: concurrency, Track: track})
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return err
 	}
-	if err := target.Commit(); err != nil {
-		return err
-	}
 	track.Finish()
-	slog.Info("saved", "path", target.Final)
-	rep.Done([]string{target.Final})
+	return s.commit(ctx, final, []*outfile.Target{target})
+}
+
+// finalPath returns the user's -o path, or the default name. With --remux the container
+// comes from the -o extension and defaults to .mp4; otherwise ext is the default
+// extension of the download written as-is.
+func (s *session) finalPath(ext string) string {
+	if s.opts.Output != "" {
+		return s.opts.Output
+	}
+	stem := outfile.DefaultStem(s.opts.URL, time.Now())
+	if s.opts.Remux {
+		return stem + ".mp4"
+	}
+	return stem + ext
+}
+
+// commit turns the downloaded raw files into the outputs: with --remux it merges them
+// into final, otherwise it renames each into place. It then reports completion.
+func (s *session) commit(ctx context.Context, final string, raws []*outfile.Target) error {
+	outputs := make([]string, 0, len(raws))
+	if s.opts.Remux {
+		parts := make([]string, len(raws))
+		for i, t := range raws {
+			parts[i] = t.Part
+		}
+		s.rep.RemuxStart()
+		if err := remux.Run(ctx, s.ffmpeg, parts, final); err != nil {
+			return err
+		}
+		s.rep.RemuxDone()
+		outputs = append(outputs, final)
+	} else {
+		for _, t := range raws {
+			if err := t.Commit(); err != nil {
+				return err
+			}
+			outputs = append(outputs, t.Final)
+		}
+	}
+	for _, o := range outputs {
+		slog.Info("saved", "path", o)
+	}
+	s.rep.Done(outputs)
 	return nil
 }
 

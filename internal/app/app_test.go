@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,28 +41,28 @@ func TestRunDirectDefaultNameFromURLAndContentType(t *testing.T) {
 	}
 }
 
-// livePlaylist has no ENDLIST, so HLS detection ends in the live not-implemented error.
-const livePlaylist = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\na.ts\n"
+// emptyPlaylist is a playlist with no segments, so HLS detection ends in a "no segments" usage error.
+const emptyPlaylist = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n"
 
 func TestDetectsPlaylistByContentTypeAndMagic(t *testing.T) {
 	for name, h := range map[string]http.HandlerFunc{
 		"content type": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "Application/X-MpegURL; charset=utf-8")
-			_, _ = w.Write([]byte(livePlaylist))
+			_, _ = w.Write([]byte(emptyPlaylist))
 		},
 		"magic, ranged": func(w http.ResponseWriter, r *http.Request) {
-			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader([]byte(livePlaylist)))
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader([]byte(emptyPlaylist)))
 		},
 		"magic, no range": func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(livePlaylist))
+			_, _ = w.Write([]byte(emptyPlaylist))
 		},
 	} {
 		srv := httptest.NewServer(h)
 		err := Run(context.Background(), opts(srv.URL+"/stream", filepath.Join(t.TempDir(), "o")), &bytes.Buffer{}, &bytes.Buffer{})
 		srv.Close()
-		var ni *NotImplementedError
-		if !errors.As(err, &ni) {
-			t.Errorf("%s: err=%v, want HLS detection (not implemented)", name, err)
+		var ue *UsageError
+		if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "no downloadable segments") {
+			t.Errorf("%s: err=%v, want HLS detection (no downloadable segments)", name, err)
 		}
 	}
 }
