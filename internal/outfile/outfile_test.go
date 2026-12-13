@@ -1,0 +1,89 @@
+package outfile
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestExistingFileNeedsForce(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "a.mp4")
+	if err := os.WriteFile(p, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var ee *ExistsError
+	if _, err := New(p, false); !errors.As(err, &ee) {
+		t.Fatalf("err=%v", err)
+	}
+	if _, err := New(p, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommitReplacesAndCreatesParents(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x", "y", "a.bin")
+	tg, err := New(p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := tg.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("data")
+	_ = f.Close()
+	if tg.Part != p+".part" {
+		t.Fatalf("part=%s", tg.Part)
+	}
+	if err := tg.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != "data" {
+		t.Fatalf("content=%q", b)
+	}
+	if _, err := os.Stat(tg.Part); !os.IsNotExist(err) {
+		t.Fatal("part file left behind")
+	}
+}
+
+func TestCleanupRemovesPart(t *testing.T) {
+	tg, _ := New(filepath.Join(t.TempDir(), "a"), false)
+	f, _ := tg.Create()
+	_ = f.Close()
+	tg.Cleanup()
+	if _, err := os.Stat(tg.Part); !os.IsNotExist(err) {
+		t.Fatal("part file still present")
+	}
+}
+
+func TestDefaultStem(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for url, want := range map[string]string{
+		"https://h/a/video.mp4":         "video",
+		"https://h/a/index.m3u8?x=1":    "index",
+		"https://h/a/noext":             "noext",
+		"https://h/":                    "grabz-20260102-030405",
+		"https://h":                     "grabz-20260102-030405",
+		"https://h/a/..":                "grabz-20260102-030405",
+		"https://h/a/clip.final.tar.gz": "clip.final.tar",
+	} {
+		if got := DefaultStem(url, now); got != want {
+			t.Errorf("%s: got %q want %q", url, got, want)
+		}
+	}
+}
+
+func TestDirectExt(t *testing.T) {
+	for _, c := range []struct{ url, ct, want string }{
+		{"https://h/a.mkv", "video/mp4", ".mkv"},
+		{"https://h/a", "video/mp4; charset=x", ".mp4"},
+		{"https://h/a", "application/octet-stream", ""},
+		{"https://h/a", "", ""},
+	} {
+		if got := DirectExt(c.url, c.ct); got != c.want {
+			t.Errorf("%+v: got %q", c, got)
+		}
+	}
+}

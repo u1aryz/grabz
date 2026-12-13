@@ -1,0 +1,104 @@
+// Package outfile manages the final output path and its .part temp file.
+package outfile
+
+import (
+	"fmt"
+	"mime"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// ExistsError reports an existing output file without --force.
+type ExistsError struct{ Path string }
+
+func (e *ExistsError) Error() string {
+	return fmt.Sprintf("output file %q already exists (use --force to overwrite)", e.Path)
+}
+
+// Target is an output file written through a temp file and renamed on success.
+type Target struct {
+	Final string
+	Part  string
+}
+
+// Check returns an *ExistsError when final exists and force is false.
+func Check(final string, force bool) error {
+	if force {
+		return nil
+	}
+	if _, err := os.Lstat(final); err == nil {
+		return &ExistsError{Path: final}
+	}
+	return nil
+}
+
+// New validates final, creates its parent directories and returns its Target.
+func New(final string, force bool) (*Target, error) {
+	if err := Check(final, force); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+		return nil, err
+	}
+	return &Target{Final: final, Part: final + ".part"}, nil
+}
+
+// Create opens the temp file for reading and writing, truncating it.
+func (t *Target) Create() (*os.File, error) {
+	return os.OpenFile(t.Part, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644) //nolint:gosec // output path is chosen by the user
+}
+
+// Commit renames the temp file over the final path.
+func (t *Target) Commit() error { return os.Rename(t.Part, t.Final) }
+
+// Cleanup removes the temp file. It is safe to call after Commit.
+func (t *Target) Cleanup() { _ = os.Remove(t.Part) }
+
+// DefaultStem returns the URL path basename without extension, or grabz-YYYYMMDD-HHMMSS.
+func DefaultStem(rawURL string, now time.Time) string {
+	if u, err := url.Parse(rawURL); err == nil {
+		base := path.Base(u.Path)
+		stem := strings.TrimSuffix(base, path.Ext(base))
+		if stem != "" && stem != "." && stem != ".." && stem != "/" && !strings.ContainsAny(stem, "\\:") {
+			return stem
+		}
+	}
+	return "grabz-" + now.Format("20060102-150405")
+}
+
+var contentTypeExt = map[string]string{
+	"video/mp4":        ".mp4",
+	"video/webm":       ".webm",
+	"video/x-matroska": ".mkv",
+	"video/quicktime":  ".mov",
+	"video/mp2t":       ".ts",
+	"video/x-flv":      ".flv",
+	"video/x-msvideo":  ".avi",
+	"video/mpeg":       ".mpg",
+	"video/ogg":        ".ogv",
+	"audio/mpeg":       ".mp3",
+	"audio/mp4":        ".m4a",
+	"audio/aac":        ".aac",
+	"audio/ogg":        ".ogg",
+	"audio/webm":       ".weba",
+	"audio/flac":       ".flac",
+	"audio/wav":        ".wav",
+}
+
+// DirectExt returns the extension for a direct download: URL extension, then Content-Type mapping, else "".
+func DirectExt(rawURL, contentType string) string {
+	if u, err := url.Parse(rawURL); err == nil {
+		if ext := path.Ext(u.Path); ext != "" {
+			return ext
+		}
+	}
+	mt, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return ""
+	}
+	return contentTypeExt[mt]
+}
