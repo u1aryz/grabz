@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -64,7 +65,11 @@ func TestLocateMissing(t *testing.T) {
 }
 
 func TestLocateFlagWins(t *testing.T) {
-	fake := filepath.Join(t.TempDir(), "myffmpeg")
+	name := "myffmpeg"
+	if runtime.GOOS == "windows" {
+		name += ".exe" // LookPath only accepts PATHEXT extensions on Windows
+	}
+	fake := filepath.Join(t.TempDir(), name)
 	if err := os.WriteFile(fake, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // test fixture must be executable
 		t.Fatal(err)
 	}
