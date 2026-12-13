@@ -1,4 +1,3 @@
-// Package hls downloads HLS streams. Only the quality selector exists so far.
 package hls
 
 import (
