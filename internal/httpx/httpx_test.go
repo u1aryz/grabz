@@ -1,0 +1,184 @@
+package httpx
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func newClient(retries int) *Client {
+	return New(Config{Retries: retries, Timeout: 2 * time.Second, Backoff: time.Millisecond})
+}
+
+func TestHeadersOnEveryRequest(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}))
+	defer srv.Close()
+	c := New(Config{
+		Headers:   http.Header{"X-Test": {"a"}, "Cookie": {"k=v"}},
+		Referer:   "https://ref.example/",
+		UserAgent: "grabz/test",
+		Timeout:   time.Second,
+	})
+	if _, err := c.Get(context.Background(), srv.URL, http.Header{"Range": {"bytes=0-0"}}); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{
+		"X-Test": "a", "Cookie": "k=v", "Referer": "https://ref.example/",
+		"User-Agent": "grabz/test", "Range": "bytes=0-0",
+	} {
+		if got.Get(k) != want {
+			t.Errorf("header %s = %q, want %q", k, got.Get(k), want)
+		}
+	}
+}
+
+func TestRetryStatusThenSuccess(t *testing.T) {
+	for _, status := range []int{404, 429, 500, 503} {
+		var n atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if n.Add(1) == 1 {
+				w.WriteHeader(status)
+				return
+			}
+			_, _ = io.WriteString(w, "ok")
+		}))
+		b, err := newClient(3).Get(context.Background(), srv.URL, nil)
+		srv.Close()
+		if err != nil || string(b) != "ok" || n.Load() != 2 {
+			t.Errorf("status %d: body=%q err=%v attempts=%d", status, b, err, n.Load())
+		}
+	}
+}
+
+func TestFailFastOnOtherClientErrors(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	_, err := newClient(5).Get(context.Background(), srv.URL, nil)
+	var he *Error
+	if !errors.As(err, &he) || he.Status != 403 || n.Load() != 1 {
+		t.Fatalf("err=%v attempts=%d", err, n.Load())
+	}
+}
+
+func TestRetriesExhausted(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	_, err := newClient(2).Get(context.Background(), srv.URL, nil)
+	var he *Error
+	if !errors.As(err, &he) || he.Status != 500 || n.Load() != 3 {
+		t.Fatalf("err=%v attempts=%d", err, n.Load())
+	}
+}
+
+func TestNetworkErrorRetried(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	_, err := newClient(1).Get(context.Background(), url, nil)
+	var he *Error
+	if !errors.As(err, &he) || he.Status != 0 {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestRetryAfterHonored(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+	}))
+	defer srv.Close()
+	start := time.Now()
+	if _, err := newClient(1).Get(context.Background(), srv.URL, nil); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) < 900*time.Millisecond {
+		t.Fatalf("returned after %v, want >= 1s", time.Since(start))
+	}
+}
+
+func TestHandlerRetryableError(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	err := newClient(2).Fetch(context.Background(), srv.URL, nil, func(*http.Response) error {
+		if n.Add(1) < 3 {
+			return Retryable(io.ErrUnexpectedEOF)
+		}
+		return nil
+	})
+	if err != nil || n.Load() != 3 {
+		t.Fatalf("err=%v attempts=%d", err, n.Load())
+	}
+}
+
+func TestHandlerPermanentError(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	want := errors.New("disk full")
+	err := newClient(3).Fetch(context.Background(), srv.URL, nil, func(*http.Response) error {
+		n.Add(1)
+		return want
+	})
+	if !errors.Is(err, want) || n.Load() != 1 {
+		t.Fatalf("err=%v attempts=%d", err, n.Load())
+	}
+}
+
+func TestContextCanceled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := newClient(3).Get(ctx, srv.URL, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestBodyStallTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "10")
+		_, _ = io.WriteString(w, "abc")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	c := New(Config{Timeout: 100 * time.Millisecond})
+	start := time.Now()
+	_, err := c.Get(context.Background(), srv.URL, nil)
+	if err == nil || time.Since(start) > 2*time.Second {
+		t.Fatalf("err=%v after %v", err, time.Since(start))
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	if parseRetryAfter("") != 0 || parseRetryAfter("bogus") != 0 {
+		t.Error("invalid values must give 0")
+	}
+	if parseRetryAfter("5") != 5*time.Second || parseRetryAfter("9999") != maxRetryAfter {
+		t.Error("seconds not parsed or capped")
+	}
+}

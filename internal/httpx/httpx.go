@@ -1,0 +1,230 @@
+// Package httpx wraps net/http with header injection, timeouts and retry.
+package httpx
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// retryableStatus lists the HTTP statuses that are retried. Edit here to change the policy.
+var retryableStatus = []int{404, 408, 429, 500, 502, 503, 504}
+
+const (
+	defaultBackoff = 500 * time.Millisecond
+	maxBackoff     = 30 * time.Second
+	maxRetryAfter  = 60 * time.Second
+)
+
+// Config configures a Client.
+type Config struct {
+	// Headers are sent on every request (from -H).
+	Headers   http.Header
+	Referer   string
+	UserAgent string
+	// Retries is the number of retries after the first attempt.
+	Retries int
+	// Timeout bounds dial, TLS, response headers and body read stalls.
+	Timeout time.Duration
+	// Backoff is the first retry delay. Zero means 500ms.
+	Backoff time.Duration
+}
+
+// Error reports a request that failed after retries or failed fast.
+type Error struct {
+	URL string
+	// Status is the last HTTP status, or 0 for a network error.
+	Status int
+	Err    error
+}
+
+func (e *Error) Error() string {
+	if e.Status != 0 {
+		return fmt.Sprintf("GET %s: HTTP %d", e.URL, e.Status)
+	}
+	return fmt.Sprintf("GET %s: %v", e.URL, e.Err)
+}
+
+func (e *Error) Unwrap() error { return e.Err }
+
+// Client sends requests with the configured headers, timeouts and retry policy.
+type Client struct {
+	cfg  Config
+	http *http.Client
+}
+
+// New returns a Client for cfg.
+func New(cfg Config) *Client {
+	if cfg.Backoff <= 0 {
+		cfg.Backoff = defaultBackoff
+	}
+	dialer := &net.Dialer{Timeout: cfg.Timeout, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   cfg.Timeout,
+		ResponseHeaderTimeout: cfg.Timeout,
+		MaxIdleConnsPerHost:   64,
+		ForceAttemptHTTP2:     true,
+	}
+	return &Client{cfg: cfg, http: &http.Client{Transport: tr}}
+}
+
+// Retryable marks err as worth retrying when returned from a Fetch handler.
+func Retryable(err error) error { return &retryableError{err} }
+
+type retryableError struct{ err error }
+
+func (e *retryableError) Error() string { return e.err.Error() }
+func (e *retryableError) Unwrap() error { return e.err }
+
+// Get fetches url with extra headers and returns the whole body.
+func (c *Client) Get(ctx context.Context, url string, extra http.Header) ([]byte, error) {
+	var body []byte
+	err := c.Fetch(ctx, url, extra, func(resp *http.Response) error {
+		b, err := io.ReadAll(resp.Body)
+		body = b
+		return err
+	})
+	return body, err
+}
+
+// Fetch issues GET url and passes each 2xx response to handle. Failed attempts are retried
+// when the status is retryable, the connection fails, the body read fails, or handle
+// returns an error wrapped by Retryable. handle must be safe to run again from scratch.
+func (c *Client) Fetch(ctx context.Context, url string, extra http.Header, handle func(*http.Response) error) error {
+	var last *Error
+	for attempt := 0; ; attempt++ {
+		retryAfter, err := c.attempt(ctx, url, extra, handle)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var he *Error
+		if !errors.As(err, &he) {
+			return err
+		}
+		last = he
+		if !c.shouldRetry(err) || attempt >= c.cfg.Retries {
+			return last
+		}
+		wait := max(backoff(c.cfg.Backoff, attempt), retryAfter)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (c *Client) shouldRetry(err error) bool {
+	var he *Error
+	if !errors.As(err, &he) {
+		return false
+	}
+	if he.Status == 0 {
+		return true
+	}
+	for _, s := range retryableStatus {
+		if he.Status == s {
+			return true
+		}
+	}
+	return false
+}
+
+// attempt runs one request. A non-*Error return is permanent and carries the handler error.
+func (c *Client) attempt(ctx context.Context, url string, extra http.Header, handle func(*http.Response) error) (time.Duration, error) {
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	for k, vs := range c.cfg.Headers {
+		req.Header[k] = append([]string(nil), vs...)
+	}
+	if c.cfg.UserAgent != "" {
+		req.Header.Set("User-Agent", c.cfg.UserAgent)
+	}
+	if c.cfg.Referer != "" {
+		req.Header.Set("Referer", c.cfg.Referer)
+	}
+	for k, vs := range extra {
+		req.Header[k] = append([]string(nil), vs...)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, &Error{URL: url, Err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		var ra time.Duration
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			ra = parseRetryAfter(resp.Header.Get("Retry-After"))
+		}
+		return ra, &Error{URL: url, Status: resp.StatusCode, Err: errors.New(resp.Status)}
+	}
+	body := &stallBody{rc: resp.Body, timeout: c.cfg.Timeout}
+	body.timer = time.AfterFunc(c.cfg.Timeout, cancel)
+	defer body.timer.Stop()
+	resp.Body = body
+	if err := handle(resp); err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		var re *retryableError
+		if body.failed || errors.As(err, &re) {
+			return 0, &Error{URL: url, Err: err}
+		}
+		return 0, err
+	}
+	return 0, nil
+}
+
+// stallBody cancels the request when no body bytes arrive within timeout.
+type stallBody struct {
+	rc      io.ReadCloser
+	timer   *time.Timer
+	timeout time.Duration
+	failed  bool
+}
+
+func (b *stallBody) Read(p []byte) (int, error) {
+	n, err := b.rc.Read(p)
+	if n > 0 {
+		b.timer.Reset(b.timeout)
+	}
+	if err != nil && err != io.EOF {
+		b.failed = true
+	}
+	return n, err
+}
+
+func (b *stallBody) Close() error { return b.rc.Close() }
+
+func backoff(base time.Duration, attempt int) time.Duration {
+	d := min(base<<min(attempt, 20), maxBackoff)
+	return d/2 + rand.N(d/2+1)
+}
+
+func parseRetryAfter(v string) time.Duration {
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
+		return min(time.Duration(secs)*time.Second, maxRetryAfter)
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return min(max(time.Until(t), 0), maxRetryAfter)
+	}
+	return 0
+}
