@@ -1,0 +1,40 @@
+[tools]
+go = "1.27.5"
+golangci-lint = "2.16.0"
+goreleaser = "2.20.6"
+
+[tasks.build]
+description = "Build dist/grabz (static, CGO disabled)"
+env = { CGO_ENABLED = "0" }
+run = '''
+version="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+go build -trimpath -ldflags "-s -w -X main.version=$version" -o dist/grabz ./cmd/grabz
+'''
+
+[tasks.test]
+description = "Run tests with the race detector"
+run = "go test -race ./..."
+
+[tasks.lint]
+description = "Run golangci-lint"
+run = "golangci-lint run"
+
+[tasks.fmt]
+description = "Format code"
+run = "golangci-lint fmt"
+
+[tasks.check]
+description = "Format check, lint, and test"
+run = '''
+golangci-lint fmt --diff
+golangci-lint run
+go test -race ./...
+'''
+
+[tasks."release:snapshot"]
+description = "Build a local GoReleaser snapshot"
+run = "goreleaser release --snapshot --clean"
+
+[tasks.tidy]
+description = "Tidy go.mod"
+run = "go mod tidy"
