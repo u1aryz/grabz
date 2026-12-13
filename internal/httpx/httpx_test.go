@@ -40,6 +40,34 @@ func TestHeadersOnEveryRequest(t *testing.T) {
 	}
 }
 
+func TestHeaderPrecedence(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}))
+	defer srv.Close()
+	c := New(Config{
+		Headers: http.Header{
+			"User-Agent": {"custom-ua"},
+			"Referer":    {"https://header.example/"},
+			"Range":      {"bytes=5-9"},
+		},
+		Referer:   "https://flag.example/",
+		UserAgent: "grabz/test",
+		Timeout:   time.Second,
+	})
+	if _, err := c.Get(context.Background(), srv.URL, http.Header{"Range": {"bytes=0-0"}}); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{
+		"User-Agent": "custom-ua", "Referer": "https://header.example/", "Range": "bytes=0-0",
+	} {
+		if vs := got.Values(k); len(vs) != 1 || vs[0] != want {
+			t.Errorf("header %s = %q, want [%q]", k, vs, want)
+		}
+	}
+}
+
 func TestRetryStatusThenSuccess(t *testing.T) {
 	for _, status := range []int{404, 429, 500, 503} {
 		var n atomic.Int32

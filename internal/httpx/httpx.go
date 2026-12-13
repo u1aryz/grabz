@@ -24,7 +24,8 @@ const (
 
 // Config configures a Client.
 type Config struct {
-	// Headers are sent on every request (from -H).
+	// Headers are sent on every request (from -H). They override UserAgent and Referer;
+	// per-request headers such as Range override them.
 	Headers   http.Header
 	Referer   string
 	UserAgent string
@@ -149,14 +150,14 @@ func (c *Client) attempt(ctx context.Context, url string, extra http.Header, han
 	if err != nil {
 		return 0, err
 	}
-	for k, vs := range c.cfg.Headers {
-		req.Header[k] = append([]string(nil), vs...)
-	}
 	if c.cfg.UserAgent != "" {
 		req.Header.Set("User-Agent", c.cfg.UserAgent)
 	}
 	if c.cfg.Referer != "" {
 		req.Header.Set("Referer", c.cfg.Referer)
+	}
+	for k, vs := range c.cfg.Headers {
+		req.Header[k] = append([]string(nil), vs...)
 	}
 	for k, vs := range extra {
 		req.Header[k] = append([]string(nil), vs...)

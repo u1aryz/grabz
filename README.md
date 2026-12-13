@@ -69,6 +69,7 @@ grabz --duration 1h -o live.ts https://example.com/live.m3u8
 - 出力名: `-o` を省略すると URL パスの拡張子を除いたファイル名になり、取れなければ `grabz-YYYYMMDD-HHMMSS` になります。親ディレクトリは作成します。既存ファイルは `--force` なしではエラー（終了コード 2）です。
 - 書き込みは `<出力>.part` に行い、成功時に rename します。
 - User-Agent: 既定は `grabz/<バージョン>` です。`--user-agent` で変更できます。
+- ヘッダーの優先順位: `-H` は `--user-agent`（既定値を含む）と `--referer` より優先します（curl と同じ）。ただし `Range` は分割取得で grabz が設定するため、`-H` で指定しても上書きされます。
 - リトライ: `--retries`（既定 5）回まで、指数バックオフで再試行します。再試行の対象になる HTTP ステータスは `internal/httpx/httpx.go` の `retryableStatus` に定義しています。`Retry-After` も尊重します。
 - 別音声: HLS に別ファイルの音声トラックがある場合、`--remux` なしでは `<名前>.<ext>`（映像）と `<名前>.audio.<ext>`（音声）の 2 ファイルを保存し、警告を出します。`--remux` ではひとつのファイルに結合します。`--audio-lang` で音声の言語を選べます。
 - remux: コンテナは `-o` の拡張子で決まり（`.mp4`、`.mkv`、`.mov`、`.ts` など）、`-o` がなければ `.mp4` です。`-o` に拡張子がないとエラーです。MP4/MOV では `-movflags +faststart` を付けます。直接ダウンロードにも使えます。`--remux` なしでは、出力の拡張子とストリームのコンテナが合わないとエラーになります。
