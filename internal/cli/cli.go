@@ -1,0 +1,185 @@
+// Package cli defines the grabz command line and turns flags into app.Options.
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	ucli "github.com/urfave/cli/v3"
+
+	"github.com/u1aryz/grabz/internal/app"
+	"github.com/u1aryz/grabz/internal/hls"
+	"github.com/u1aryz/grabz/internal/progress"
+)
+
+const (
+	minConcurrency = 1
+	maxConcurrency = 64
+)
+
+// Run parses args (including the program name), runs grabz and returns the exit code.
+func Run(ctx context.Context, version string, args []string, stdout, stderr io.Writer) int {
+	var runErr error
+	cmd := &ucli.Command{
+		Name:            "grabz",
+		Usage:           "download a video from a URL (HLS or direct file)",
+		UsageText:       "grabz [flags] <URL>",
+		HideHelpCommand: true,
+		Writer:          stdout,
+		ErrWriter:       stderr,
+		Flags:           flags(version),
+		ExitErrHandler:  func(context.Context, *ucli.Command, error) {},
+		Action: func(ctx context.Context, c *ucli.Command) error {
+			if c.Bool("version") {
+				_, _ = fmt.Fprintln(stdout, "grabz", version)
+				return nil
+			}
+			opts, err := parseOptions(c)
+			if err != nil {
+				runErr = err
+				if opts.Progress == progress.ModeJSON {
+					progress.New(progress.ModeJSON, stdout, stderr).Fail("usage", err.Error())
+				}
+				return nil
+			}
+			setupLogging(stderr, c.Bool("verbose"), c.Bool("quiet"))
+			runErr = app.Run(ctx, opts, stdout, stderr)
+			return nil
+		},
+	}
+	if err := cmd.Run(ctx, args); err != nil {
+		runErr = app.Usagef("%v", err)
+	}
+	if runErr == nil {
+		return app.ExitOK
+	}
+	code, _ := app.Classify(runErr)
+	_, _ = fmt.Fprintf(stderr, "grabz: %v\n", runErr)
+	return code
+}
+
+func flags(version string) []ucli.Flag {
+	return []ucli.Flag{
+		&ucli.StringFlag{Name: "output", Aliases: []string{"o"}, Usage: "output file path"},
+		&ucli.BoolFlag{Name: "force", Aliases: []string{"f"}, Usage: "overwrite an existing output file"},
+		&ucli.IntFlag{Name: "concurrency", Aliases: []string{"j"}, Value: 4, Usage: "parallel connections (1-64)"},
+		&ucli.StringFlag{Name: "type", Usage: "force the stream type: hls or direct"},
+		&ucli.StringFlag{Name: "referer", Usage: "Referer header for all requests"},
+		&ucli.StringSliceFlag{Name: "header", Aliases: []string{"H"}, Usage: "extra request header \"K: V\" (repeatable)"},
+		&ucli.StringFlag{Name: "user-agent", Value: "grabz/" + version, Usage: "User-Agent header"},
+		&ucli.IntFlag{Name: "retries", Value: 5, Usage: "retries per request"},
+		&ucli.DurationFlag{Name: "timeout", Value: 30 * time.Second, Usage: "dial, TLS, header and read-stall timeout"},
+		&ucli.BoolFlag{Name: "remux", Usage: "remux the result with ffmpeg"},
+		&ucli.StringFlag{Name: "ffmpeg", Sources: ucli.EnvVars("GRABZ_FFMPEG"), Usage: "path to ffmpeg"},
+		&ucli.StringFlag{Name: "quality", Value: "best", Usage: "HLS variant: best, worst or a max height"},
+		&ucli.BoolFlag{Name: "list", Usage: "list HLS variants and exit"},
+		&ucli.StringFlag{Name: "audio-lang", Usage: "HLS audio rendition language"},
+		&ucli.DurationFlag{Name: "duration", Usage: "maximum live recording time"},
+		&ucli.StringFlag{Name: "progress", Value: "auto", Usage: "progress output: auto, bar, json or none"},
+		&ucli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "debug logging"},
+		&ucli.BoolFlag{Name: "quiet", Aliases: []string{"q"}, Usage: "errors only"},
+		&ucli.BoolFlag{Name: "version", Usage: "print version"},
+	}
+}
+
+// parseOptions validates flags into app.Options. On error it still returns the progress
+// mode when that flag parsed, so the error can be reported in that format.
+func parseOptions(c *ucli.Command) (app.Options, error) {
+	var o app.Options
+	var err error
+	if o.Progress, err = progress.ParseMode(c.String("progress")); err != nil {
+		return o, app.Usagef("%v", err)
+	}
+	if o.Progress == progress.ModeAuto && c.Bool("quiet") {
+		o.Progress = progress.ModeNone
+	}
+
+	if c.NArg() != 1 {
+		return o, app.Usagef("expected exactly one URL, got %d arguments", c.NArg())
+	}
+	o.URL = c.Args().First()
+	if u, err := url.Parse(o.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return o, app.Usagef("invalid URL %q (want http:// or https://)", o.URL)
+	}
+
+	o.Output = c.String("output")
+	o.Force = c.Bool("force")
+	if o.Concurrency = c.Int("concurrency"); o.Concurrency < minConcurrency || o.Concurrency > maxConcurrency {
+		return o, app.Usagef("--concurrency must be between %d and %d", minConcurrency, maxConcurrency)
+	}
+	if o.Type, err = parseKind(c.String("type")); err != nil {
+		return o, err
+	}
+	o.Referer = c.String("referer")
+	if o.Headers, err = parseHeaders(c.StringSlice("header")); err != nil {
+		return o, err
+	}
+	o.UserAgent = c.String("user-agent")
+	if o.Retries = c.Int("retries"); o.Retries < 0 {
+		return o, app.Usagef("--retries must be 0 or greater")
+	}
+	if o.Timeout = c.Duration("timeout"); o.Timeout <= 0 {
+		return o, app.Usagef("--timeout must be greater than 0")
+	}
+	o.Remux = c.Bool("remux")
+	o.FFmpeg = c.String("ffmpeg")
+	if o.Quality, err = hls.ParseQuality(c.String("quality")); err != nil {
+		return o, app.Usagef("--quality: %v", err)
+	}
+	o.List = c.Bool("list")
+	o.AudioLang = c.String("audio-lang")
+	if c.IsSet("duration") {
+		if o.Duration = c.Duration("duration"); o.Duration <= 0 {
+			return o, app.Usagef("--duration must be greater than 0")
+		}
+	}
+	return o, nil
+}
+
+func parseKind(s string) (app.Kind, error) {
+	switch strings.ToLower(s) {
+	case "":
+		return app.KindAuto, nil
+	case "hls":
+		return app.KindHLS, nil
+	case "direct":
+		return app.KindDirect, nil
+	}
+	return 0, app.Usagef("--type must be hls or direct, got %q", s)
+}
+
+func parseHeaders(raw []string) (http.Header, error) {
+	h := http.Header{}
+	for _, line := range raw {
+		name, value, ok := strings.Cut(line, ":")
+		name = strings.TrimSpace(name)
+		if !ok || name == "" || strings.ContainsAny(name, " \t\r\n") {
+			return nil, app.Usagef("invalid header %q (want \"Name: value\")", line)
+		}
+		h.Add(name, strings.TrimSpace(value))
+	}
+	return h, nil
+}
+
+func setupLogging(w io.Writer, verbose, quiet bool) {
+	level := slog.LevelInfo
+	switch {
+	case verbose:
+		level = slog.LevelDebug
+	case quiet:
+		level = slog.LevelError
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})))
+}
+
+// Main runs the CLI against the process environment and returns the exit code.
+func Main(version string) int {
+	return Run(context.Background(), version, os.Args, os.Stdout, os.Stderr)
+}
