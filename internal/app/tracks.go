@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/u1aryz/grabz/internal/httpx"
 
 	"golang.org/x/sync/errgroup"
 
@@ -16,7 +17,11 @@ var errNoLiveSegments = errors.New("the live stream ended before any segment was
 // fetchTracks downloads all tracks concurrently into their raw files. Tracks share one
 // limiter so the requests in flight stay within -j. A live recording ends on ENDLIST,
 // --duration or SIGINT, and any of these is success.
-func (s *session) fetchTracks(ctx context.Context, tracks []*hlsTrack, live bool) error {
+//
+// When a live fetch fails with an HTTP error after at least one segment was recorded,
+// the recording is kept: fetchTracks warns and returns the error as lost, with a nil err,
+// so the caller can finalize the output and then report lost.
+func (s *session) fetchTracks(ctx context.Context, tracks []*hlsTrack, live bool) (lost, err error) {
 	size := s.opts.Concurrency
 	if live {
 		// Each track downloads one segment at a time.
@@ -42,15 +47,18 @@ func (s *session) fetchTracks(ctx context.Context, tracks []*hlsTrack, live bool
 		g.Go(func() error { return s.fetchTrack(gctx, t, limiter, live) })
 	}
 	if err := g.Wait(); err != nil {
-		return err
-	}
-	if live && tracks[0].written == 0 {
-		return errNoLiveSegments
+		if !live || tracks[0].written == 0 || !isType[*httpx.Error](err) {
+			return nil, err
+		}
+		lost = err
+		s.rep.Warn(fmt.Sprintf("the live recording stopped early (%v); saving the %d segment(s) recorded so far", err, tracks[0].written))
+	} else if live && tracks[0].written == 0 {
+		return nil, errNoLiveSegments
 	}
 	for _, t := range tracks {
 		t.track.Finish()
 	}
-	return nil
+	return lost, nil
 }
 
 func (s *session) fetchTrack(ctx context.Context, t *hlsTrack, limiter *hls.Limiter, live bool) error {

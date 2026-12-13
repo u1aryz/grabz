@@ -287,3 +287,59 @@ func TestLiveSeparateAudioStopsOnEndlist(t *testing.T) {
 		t.Error(".part left behind")
 	}
 }
+
+func TestLiveKeepsRecordingWhenPlaylistFailsMidStream(t *testing.T) {
+	t.Parallel()
+	segs := fakeSegments(6)
+	live := newLiveServer(t, segs, growing(6, 2, false))
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/live.m3u8" && live.polls.Load() >= 3 {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		live.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	outDir := t.TempDir()
+	out := filepath.Join(outDir, "live.ts")
+	res := grabz(t, "--retries", "1", "--progress", "json", "-o", out, front.URL+"/live.m3u8")
+	if res.code != 3 {
+		t.Fatalf("code=%d, want 3; stderr=%s", res.code, res.stderr)
+	}
+	if want := concat(segs[:4]); !bytes.Equal(readFile(t, out), want) {
+		t.Fatalf("output is not the 4 segments recorded before the failure")
+	}
+	noLeftovers(t, outDir)
+	evs := parseEvents(t, res.stdout)
+	var order []string
+	for _, e := range evs {
+		if ty := e["type"].(string); ty == "done" || ty == "error" || ty == "warning" {
+			order = append(order, ty)
+		}
+	}
+	if len(order) < 3 || !slices.Equal(order[len(order)-3:], []string{"warning", "done", "error"}) {
+		t.Fatalf("event order = %v", order)
+	}
+	if done := eventsOfType(evs, "done")[0]; !slices.Equal(strs(done["outputs"]), []string{out}) {
+		t.Errorf("done: %v", done)
+	}
+	if e := eventsOfType(evs, "error")[0]; e["code"] != "http" {
+		t.Errorf("error: %v", e)
+	}
+}
+
+func TestLiveFailureWithNothingRecordedIsPlainError(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "live.ts")
+	res := grabz(t, "--retries", "0", "--progress", "json", "-o", out, srv.URL+"/live.m3u8")
+	if res.code != 3 || len(eventsOfType(parseEvents(t, res.stdout), "done")) != 0 {
+		t.Fatalf("code=%d stdout=%s", res.code, res.stdout)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Error("output exists")
+	}
+}

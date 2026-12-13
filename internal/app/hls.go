@@ -78,7 +78,8 @@ func (s *session) downloadHLS(ctx context.Context) error {
 	}
 	s.rep.Start(start)
 
-	if err := s.fetchTracks(ctx, tracks, live); err != nil {
+	lost, err := s.fetchTracks(ctx, tracks, live)
+	if err != nil {
 		return err
 	}
 	raws := make([]*outfile.Target, len(tracks))
@@ -89,7 +90,10 @@ func (s *session) downloadHLS(ctx context.Context) error {
 	if live {
 		ctx = context.WithoutCancel(ctx)
 	}
-	return s.commit(ctx, final, raws)
+	if err := s.commit(ctx, final, raws); err != nil {
+		return err
+	}
+	return lost
 }
 
 // loadTracks resolves a playlist into the video track and, when the chosen variant
