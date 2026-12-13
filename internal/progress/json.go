@@ -21,6 +21,8 @@ type jsonReporter struct {
 	started   time.Time
 	lastTime  time.Time
 	lastBytes int64
+	lastSegs  int64
+	emitted   bool
 	stop      chan struct{}
 	stopped   chan struct{}
 	closeOnce sync.Once
@@ -35,11 +37,12 @@ type jsonTrack struct {
 	totalSegments int
 	bytes         atomic.Int64
 	segments      atomic.Int64
+	finished      atomic.Bool
 }
 
 func (t *jsonTrack) AddBytes(n int64) { t.bytes.Add(n) }
 func (t *jsonTrack) SegmentDone()     { t.segments.Add(1) }
-func (t *jsonTrack) Finish()          {}
+func (t *jsonTrack) Finish()          { t.finished.Store(true) }
 
 type event struct {
 	Type string `json:"type"`
@@ -131,7 +134,9 @@ func (r *jsonReporter) tick(stop, stopped chan struct{}) {
 			return
 		case <-t.C:
 			r.mu.Lock()
-			r.emitProgress(false)
+			if !r.allFinished() {
+				r.emitProgress(false)
+			}
 			r.mu.Unlock()
 		}
 	}
@@ -170,6 +175,17 @@ func (r *jsonReporter) totals() (bytes, segs, totalBytes int64, totalSegs int) {
 	return bytes, segs, totalBytes, totalSegs
 }
 
+// allFinished reports whether every track has finished, so the counters can no longer
+// change. Callers hold r.mu.
+func (r *jsonReporter) allFinished() bool {
+	for _, t := range r.tracks {
+		if !t.finished.Load() {
+			return false
+		}
+	}
+	return len(r.tracks) > 0
+}
+
 // emitProgress writes a progress event. Callers hold r.mu.
 func (r *jsonReporter) emitProgress(final bool) {
 	now := r.now()
@@ -180,7 +196,7 @@ func (r *jsonReporter) emitProgress(final bool) {
 	} else {
 		speed = rate(bytes-r.lastBytes, now.Sub(r.lastTime))
 	}
-	r.lastTime, r.lastBytes = now, bytes
+	r.lastTime, r.lastBytes, r.lastSegs, r.emitted = now, bytes, segs, true
 
 	ev := progressEvent{
 		event: r.ev("progress"), DownloadedBytes: bytes, CompletedSegments: segs,
@@ -239,8 +255,11 @@ func (r *jsonReporter) Done(outputs []string) {
 	r.halt()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.emitProgress(true)
-	bytes, _, _, _ := r.totals()
+	bytes, segs, _, _ := r.totals()
+	// A tick that already reported the final counters is the end-of-download event.
+	if !r.emitted || bytes != r.lastBytes || segs != r.lastSegs {
+		r.emitProgress(true)
+	}
 	r.emit(doneEvent{
 		event: r.ev("done"), Outputs: outputs, Bytes: bytes,
 		ElapsedSeconds: r.now().Sub(r.started).Seconds(),

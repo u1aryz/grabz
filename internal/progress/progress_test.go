@@ -163,3 +163,45 @@ func TestBarRoutesLogsThroughProgressWriter(t *testing.T) {
 		t.Fatalf("segment bar not rendered: %q", got)
 	}
 }
+
+func countType(evs []map[string]any, typ string) int {
+	n := 0
+	for _, e := range evs {
+		if e["type"] == typ {
+			n++
+		}
+	}
+	return n
+}
+
+func TestJSONFinalProgressNotRepeatedAfterTick(t *testing.T) {
+	var out syncBuf
+	r := newJSON(&out)
+	r.every = 5 * time.Millisecond
+	r.Start(Start{Kind: "hls", TotalBytes: Unknown, TotalSegments: 1})
+	tr := r.Track("video", Unknown, 1)
+	tr.AddBytes(7)
+	tr.SegmentDone()
+	time.Sleep(40 * time.Millisecond) // ticks already report the final counters
+	tr.Finish()
+	time.Sleep(40 * time.Millisecond) // finished tracks stay quiet, as during remux
+	before := countType(out.lines(), "progress")
+	r.Done([]string{"v.ts"})
+	if after := countType(out.lines(), "progress"); after != before {
+		t.Fatalf("Done repeated the final progress: %d -> %d", before, after)
+	}
+}
+
+func TestJSONFinalProgressOnceWithoutTick(t *testing.T) {
+	var out syncBuf
+	r := newJSON(&out)
+	r.Start(Start{Kind: "hls", TotalBytes: Unknown, TotalSegments: 1})
+	tr := r.Track("video", Unknown, 1)
+	tr.AddBytes(7)
+	tr.SegmentDone()
+	tr.Finish()
+	r.Done([]string{"v.ts"})
+	if n := countType(out.lines(), "progress"); n != 1 {
+		t.Fatalf("progress events = %d, want 1", n)
+	}
+}
