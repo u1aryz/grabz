@@ -32,10 +32,12 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 		Usage:           "download a video from a URL (HLS or direct file)",
 		UsageText:       "grabz [flags] <URL>",
 		HideHelpCommand: true,
-		Writer:          stdout,
-		ErrWriter:       stderr,
-		Flags:           flags(version),
-		ExitErrHandler:  func(context.Context, *ucli.Command, error) {},
+		// Header values such as Accept-Language contain commas.
+		DisableSliceFlagSeparator: true,
+		Writer:                    stdout,
+		ErrWriter:                 stderr,
+		Flags:                     flags(version),
+		ExitErrHandler:            func(context.Context, *ucli.Command, error) {},
 		Action: func(ctx context.Context, c *ucli.Command) error {
 			if c.Bool("version") {
 				_, _ = fmt.Fprintln(stdout, "grabz", version)
