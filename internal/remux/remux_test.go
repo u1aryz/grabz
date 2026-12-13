@@ -1,0 +1,98 @@
+package remux
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+func TestArgs(t *testing.T) {
+	base := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
+	cases := []struct {
+		name   string
+		inputs []string
+		output string
+		want   []string
+	}{
+		{
+			"one input mp4",
+			[]string{"a.part"},
+			"o.part.mp4",
+			[]string{"-i", "a.part", "-c", "copy", "-movflags", "+faststart", "o.part.mp4"},
+		},
+		{"one input mkv", []string{"a.part"}, "o.part.mkv", []string{"-i", "a.part", "-c", "copy", "o.part.mkv"}},
+		{"mov uppercase", []string{"a"}, "o.part.MOV", []string{"-i", "a", "-c", "copy", "-movflags", "+faststart", "o.part.MOV"}},
+		{
+			"two inputs",
+			[]string{"v", "a"},
+			"o.part.mp4",
+			[]string{"-i", "v", "-i", "a", "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "o.part.mp4"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := Args(tc.inputs, tc.output), append(slices.Clone(base), tc.want...); !slices.Equal(got, want) {
+				t.Fatalf("got %v\nwant %v", got, want)
+			}
+		})
+	}
+}
+
+func TestPartPathKeepsExtension(t *testing.T) {
+	for in, want := range map[string]string{
+		"out.mp4":         "out.part.mp4",
+		"/d/a.b/x.mkv":    "/d/a.b/x.part.mkv",
+		"/d/a.b/x.tar.ts": "/d/a.b/x.tar.part.ts",
+	} {
+		if got := PartPath(in); got != want {
+			t.Errorf("PartPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestLocateMissing(t *testing.T) {
+	_, err := Locate(filepath.Join(t.TempDir(), "nope"))
+	if !IsError(err) {
+		t.Fatalf("got %v, want *Error", err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if _, err := Locate(""); !IsError(err) {
+		t.Fatalf("PATH lookup: got %v, want *Error", err)
+	}
+}
+
+func TestLocateFlagWins(t *testing.T) {
+	fake := filepath.Join(t.TempDir(), "myffmpeg")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // test fixture must be executable
+		t.Fatal(err)
+	}
+	got, err := Locate(fake)
+	if err != nil || got != fake {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestRunFailureCarriesStderrAndLeavesNoPart(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("no /bin/sh")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "ffmpeg")
+	script := "#!/bin/sh\nfor last; do :; done\n: > \"$last\"\necho boom >&2\nexit 1\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil { //nolint:gosec // test fixture must be executable
+		t.Fatal(err)
+	}
+	final := filepath.Join(dir, "o.mp4")
+	err := Run(t.Context(), fake, []string{"in"}, final)
+	var re *Error
+	if !errors.As(err, &re) || re.Stderr != "boom\n" {
+		t.Fatalf("got %v", err)
+	}
+	for _, p := range []string{final, PartPath(final)} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s exists after failure", p)
+		}
+	}
+}
