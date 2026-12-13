@@ -40,17 +40,20 @@ func TestRunDirectDefaultNameFromURLAndContentType(t *testing.T) {
 	}
 }
 
+// livePlaylist has no ENDLIST, so HLS detection ends in the live not-implemented error.
+const livePlaylist = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\na.ts\n"
+
 func TestDetectsPlaylistByContentTypeAndMagic(t *testing.T) {
 	for name, h := range map[string]http.HandlerFunc{
 		"content type": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "Application/X-MpegURL; charset=utf-8")
-			_, _ = w.Write([]byte("whatever"))
+			_, _ = w.Write([]byte(livePlaylist))
 		},
 		"magic, ranged": func(w http.ResponseWriter, r *http.Request) {
-			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader([]byte("#EXTM3U\n#EXT-X-ENDLIST\n")))
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader([]byte(livePlaylist)))
 		},
 		"magic, no range": func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("#EXTM3U\n"))
+			_, _ = w.Write([]byte(livePlaylist))
 		},
 	} {
 		srv := httptest.NewServer(h)

@@ -31,7 +31,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	rep := progress.New(opts.Progress, stdout, stderr)
 	defer rep.Close()
 
-	err := run(ctx, opts, rep)
+	err := run(ctx, opts, rep, stdout)
 	if err != nil && ctx.Err() != nil {
 		err = ErrInterrupted
 	}
@@ -42,14 +42,11 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	return err
 }
 
-func run(ctx context.Context, opts Options, rep progress.Reporter) error {
-	if opts.List {
-		return &NotImplementedError{Feature: "--list"}
-	}
+func run(ctx context.Context, opts Options, rep progress.Reporter, stdout io.Writer) error {
 	if opts.Remux {
 		return &NotImplementedError{Feature: "--remux"}
 	}
-	if opts.Output != "" {
+	if opts.Output != "" && !opts.List {
 		if err := outfile.Check(opts.Output, opts.Force); err != nil {
 			return err
 		}
@@ -64,22 +61,27 @@ func run(ctx context.Context, opts Options, rep progress.Reporter) error {
 	if kind == KindAuto && hasPlaylistExt(opts.URL) {
 		kind = KindHLS
 	}
-	if kind == KindHLS {
-		return &NotImplementedError{Feature: "HLS download"}
-	}
-
-	info, err := direct.Probe(ctx, client, opts.URL)
-	if err != nil {
-		return err
-	}
-	if kind == KindAuto {
-		isHLS, err := detectHLS(ctx, client, opts.URL, info)
-		if err != nil {
+	var info direct.Info
+	if kind != KindHLS {
+		var err error
+		if info, err = direct.Probe(ctx, client, opts.URL); err != nil {
 			return err
 		}
-		if isHLS {
-			return &NotImplementedError{Feature: "HLS download"}
+		if kind == KindAuto {
+			isHLS, err := detectHLS(ctx, client, opts.URL, info)
+			if err != nil {
+				return err
+			}
+			if isHLS {
+				kind = KindHLS
+			}
 		}
+	}
+	if kind == KindHLS {
+		return downloadHLS(ctx, opts, client, rep, stdout)
+	}
+	if opts.List {
+		return Usagef("--list needs an HLS playlist, but %s is not one", opts.URL)
 	}
 	return downloadDirect(ctx, opts, client, rep, info)
 }

@@ -57,8 +57,8 @@ func TestUsageErrorIsJSONWhenRequested(t *testing.T) {
 	}
 }
 
-func TestNotImplementedFeaturesExitOne(t *testing.T) {
-	for _, args := range [][]string{{"--list"}, {"--remux"}, {"--type", "hls"}} {
+func TestRemuxNotImplementedExitsOne(t *testing.T) {
+	for _, args := range [][]string{{"--remux"}} {
 		code, _, errOut := run(append(args, "http://127.0.0.1:1/v.m3u8")...)
 		if code != 1 || !strings.Contains(errOut, "not implemented yet") {
 			t.Errorf("%v: code=%d stderr=%q", args, code, errOut)

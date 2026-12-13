@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/u1aryz/grabz/internal/hls"
 	"github.com/u1aryz/grabz/internal/httpx"
 	"github.com/u1aryz/grabz/internal/outfile"
 )
@@ -37,6 +38,7 @@ var errorTable = []errorClass{
 	{isType[*UsageError], ExitUsage, "usage"},
 	{isType[*outfile.ExistsError], ExitUsage, "usage"},
 	{isType[*httpx.Error], ExitHTTP, "http"},
+	{isType[*hls.UnsupportedError], ExitUnsupported, "unsupported"},
 }
 
 // Classify returns the exit code and error event code for err.
