@@ -76,7 +76,7 @@ type Track interface {
 func New(mode Mode, stdout, stderr io.Writer) Reporter {
 	if mode == ModeAuto {
 		mode = ModeNone
-		if f, ok := stderr.(*os.File); ok && term.IsTerminal(int(f.Fd())) { //nolint:gosec // fd fits in int
+		if f, ok := underlying(stderr).(*os.File); ok && term.IsTerminal(int(f.Fd())) { //nolint:gosec // fd fits in int
 			mode = ModeBar
 		}
 	}

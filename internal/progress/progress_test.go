@@ -139,3 +139,27 @@ func TestBarRendersAndCloses(t *testing.T) {
 		t.Fatal("Close hung")
 	}
 }
+
+func TestBarRoutesLogsThroughProgressWriter(t *testing.T) {
+	var out syncBuf
+	sink := NewLogSink(&out)
+	r := newBarMode(sink, true)
+	track := r.Track("video", Unknown, 2)
+	if _, err := sink.Write([]byte("warn: during bar\n")); err != nil {
+		t.Fatal(err)
+	}
+	track.SegmentDone()
+	track.SegmentDone()
+	track.Finish()
+	r.Close()
+	if _, err := sink.Write([]byte("after close\n")); err != nil {
+		t.Fatal(err)
+	}
+	got := out.b.String()
+	if !strings.Contains(got, "warn: during bar\n") || !strings.HasSuffix(got, "after close\n") {
+		t.Fatalf("log lines lost or sink not restored: %q", got)
+	}
+	if !strings.Contains(got, "2/2 seg") {
+		t.Fatalf("segment bar not rendered: %q", got)
+	}
+}

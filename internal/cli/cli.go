@@ -49,8 +49,9 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 				}
 				return nil
 			}
-			setupLogging(stderr, c.Bool("verbose"), c.Bool("quiet"))
-			runErr = app.Run(ctx, opts, stdout, stderr)
+			sink := progress.NewLogSink(stderr)
+			setupLogging(sink, c.Bool("verbose"), c.Bool("quiet"))
+			runErr = app.Run(ctx, opts, stdout, sink)
 			return nil
 		},
 	}
