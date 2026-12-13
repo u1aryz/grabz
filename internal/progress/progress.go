@@ -92,7 +92,7 @@ func New(mode Mode, stdout, stderr io.Writer) Reporter {
 
 type none struct{}
 
-func (none) Start(Start) {}
+func (none) Start(Start)                    {}
 func (none) Track(string, int64, int) Track { return noTrack{} }
 func (none) Warn(msg string)                { slog.Warn(msg) }
 func (none) RemuxStart()                    {}

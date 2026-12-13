@@ -95,7 +95,7 @@ func (r *barReporter) RemuxDone() {
 	}
 }
 
-func (r *barReporter) Done([]string)     {}
+func (r *barReporter) Done([]string)    {}
 func (r *barReporter) Fail(_, _ string) {}
 
 func (r *barReporter) Close() {

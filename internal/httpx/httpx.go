@@ -213,7 +213,7 @@ func (b *stallBody) Close() error { return b.rc.Close() }
 
 func backoff(base time.Duration, attempt int) time.Duration {
 	d := min(base<<min(attempt, 20), maxBackoff)
-	return d/2 + rand.N(d/2+1)
+	return d/2 + rand.N(d/2+1) //nolint:gosec // jitter needs no cryptographic randomness
 }
 
 func parseRetryAfter(v string) time.Duration {

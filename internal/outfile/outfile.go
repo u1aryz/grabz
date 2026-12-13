@@ -41,7 +41,8 @@ func New(final string, force bool) (*Target, error) {
 	if err := Check(final, force); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+	// Download directories are user-visible, so 0755 with umask applies.
+	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil { //nolint:gosec
 		return nil, err
 	}
 	return &Target{Final: final, Part: final + ".part"}, nil
