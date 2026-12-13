@@ -1,0 +1,180 @@
+# grabz
+
+URL から動画をダウンロードする Go 製の CLI です。HLS（`.m3u8`）と通常のファイルに対応します。
+
+## 概要・特徴
+
+- HLS（VOD とライブ）と直接ダウンロードを URL から自動判別します（`--type` で強制可）。
+- 並列ダウンロード。直接ダウンロードは Range 対応サーバーで分割取得し、HLS はセグメントを並列取得して順に書き出します。
+- HLS: マスタープレイリストの画質選択（`--quality`）、AES-128 暗号化、fMP4、BYTERANGE、別ファイルの音声トラックに対応します。SAMPLE-AES など非対応の暗号化は、ダウンロード前にエラー（終了コード 4）にします。
+- ライブ HLS の録画。
+- 任意で ffmpeg による remux（`--remux`）。
+- `--progress json` で NDJSON のイベントを標準出力に出せるため、外部プログラムから扱えます。
+- 途中で失敗した場合は `.part` ファイルを残さず削除します（ライブ録画を除く。後述）。レジュームはしません。
+- Linux のバイナリは libc に依存しない静的リンクです（CGO 無効）。この保証は Linux のバイナリにのみ当てはまります。
+
+## インストール
+
+### GitHub Releases
+
+[Releases](https://github.com/u1aryz/grabz/releases) から OS・アーキテクチャに合うアーカイブ（Windows は zip、それ以外は tar.gz）をダウンロードして展開し、`grabz` を PATH の通った場所に置きます。`checksums.txt` で検証できます。
+
+### go install
+
+```sh
+go install github.com/u1aryz/grabz/cmd/grabz@latest
+```
+
+### mise
+
+```sh
+mise use -g github:u1aryz/grabz
+```
+
+## 必要なもの
+
+通常のダウンロードに外部プログラムは不要です。`--remux` を使うときだけ ffmpeg が必要です。`PATH` から探すか、`--ffmpeg`（または環境変数 `GRABZ_FFMPEG`）でパスを指定します。
+
+## 使い方
+
+```sh
+# HLS（出力名を省略すると URL のパスから決まる）
+grabz https://example.com/video/index.m3u8
+
+# 直接ダウンロード
+grabz -o movie.mp4 https://example.com/movie.mp4
+
+# Referer と任意のヘッダー（-H は複数指定可）
+grabz --referer https://example.com/ -H "Cookie: a=b" -H "X-Token: abc" https://example.com/index.m3u8
+
+# 並列数を 8 にする
+grabz -j 8 https://example.com/movie.mp4
+
+# ffmpeg で remux して MP4 にする（拡張子でコンテナを選ぶ）
+grabz --remux -o out.mp4 https://example.com/index.m3u8
+
+# HLS の画質を確認する
+grabz --list https://example.com/master.m3u8
+
+# 高さ 720 以下で最大の画質 / 最低画質
+grabz --quality 720 https://example.com/master.m3u8
+grabz --quality worst https://example.com/master.m3u8
+
+# ライブを最大 1 時間録画する
+grabz --duration 1h -o live.ts https://example.com/live.m3u8
+```
+
+動作の要点:
+
+- 出力名: `-o` を省略すると URL パスの拡張子を除いたファイル名になり、取れなければ `grabz-YYYYMMDD-HHMMSS` になります。親ディレクトリは作成します。既存ファイルは `--force` なしではエラー（終了コード 2）です。
+- 書き込みは `<出力>.part` に行い、成功時に rename します。
+- User-Agent: 既定は `grabz/<バージョン>` です。`--user-agent` で変更できます。
+- リトライ: `--retries`（既定 5）回まで、指数バックオフで再試行します。再試行の対象になる HTTP ステータスは `internal/httpx/httpx.go` の `retryableStatus` に定義しています。`Retry-After` も尊重します。
+- 別音声: HLS に別ファイルの音声トラックがある場合、`--remux` なしでは `<名前>.<ext>`（映像）と `<名前>.audio.<ext>`（音声）の 2 ファイルを保存し、警告を出します。`--remux` ではひとつのファイルに結合します。`--audio-lang` で音声の言語を選べます。
+- remux: コンテナは `-o` の拡張子で決まり（`.mp4`、`.mkv`、`.mov`、`.ts` など）、`-o` がなければ `.mp4` です。`-o` に拡張子がないとエラーです。MP4/MOV では `-movflags +faststart` を付けます。直接ダウンロードにも使えます。`--remux` なしでは、出力の拡張子とストリームのコンテナが合わないとエラーになります。
+- ライブ: ENDLIST が来るか、`--duration` に達するか、SIGINT（Ctrl-C）で止まります。いずれも録画済みの分を確定し（`--remux` なら remux も行い）、終了コード 0 で終了します。ライブでは `-j` は無視され、トラックごとに 1 セグメントずつ取得します。
+- ライブ中にプレイリストやセグメントの取得がリトライ上限まで失敗した場合、1 セグメント以上録画していればそこまでを確定して警告を出し、`done` イベントのあとに `error`（`code: "http"`）を出して終了コード 3 で終了します。録画できたセグメントが 0 ならただのエラーです。
+- VOD・直接ダウンロードの SIGINT は一時ファイルを削除して終了コード 130 です。
+- プロキシは標準の `HTTP_PROXY` / `HTTPS_PROXY` を使います。
+
+## オプション一覧
+
+`grabz --help` の出力です。
+
+```
+NAME:
+   grabz - download a video from a URL (HLS or direct file)
+
+USAGE:
+   grabz [flags] <URL>
+
+GLOBAL OPTIONS:
+   --output string, -o string                                 output file path
+   --force, -f                                                overwrite an existing output file
+   --concurrency int, -j int                                  parallel connections (1-64) (default: 4)
+   --type string                                              force the stream type: hls or direct
+   --referer string                                           Referer header for all requests
+   --header string, -H string [ --header string, -H string ]  extra request header "K: V" (repeatable)
+   --user-agent string                                        User-Agent header (default: "grabz/<version>")
+   --retries int                                              retries per request (default: 5)
+   --timeout duration                                         dial, TLS, header and read-stall timeout (default: 30s)
+   --remux                                                    remux the result with ffmpeg
+   --ffmpeg string                                            path to ffmpeg [$GRABZ_FFMPEG]
+   --quality string                                           HLS variant: best, worst or a max height (default: "best")
+   --list                                                     list HLS variants and exit
+   --audio-lang string                                        HLS audio rendition language
+   --duration duration                                        maximum live recording time (default: 0s)
+   --progress string                                          progress output: auto, bar, json or none (default: "auto")
+   --verbose, -v                                              debug logging
+   --quiet, -q                                                errors only
+   --version                                                  print version
+   --help, -h                                                 show help
+```
+
+## 外部プログラムからの利用
+
+`--progress json` を付けると、標準出力に 1 行 1 イベントの NDJSON を出します。ログは標準エラーに出ます。すべての行に `type` と `time`（RFC 3339）があり、不明な値は `null` です。`progress` は 500ms ごとと最後に出ます。
+
+| type | 主なフィールド |
+| --- | --- |
+| `start` | `url`, `kind`（`hls` / `direct`）, `live`, `outputs`, `total_bytes`, `total_segments` |
+| `progress` | `downloaded_bytes`, `total_bytes`, `completed_segments`, `total_segments`, `speed_bps`, `eta_seconds` |
+| `warning` | `message` |
+| `remux` | `status`（`start` / `done`） |
+| `done` | `outputs`, `bytes`, `elapsed_seconds` |
+| `list` | `url`, `variants`（`--list` のとき） |
+| `error` | `code`, `message` |
+
+`error.code` は `usage`、`http`、`unsupported`、`remux`、`interrupted`、`internal` のいずれかです。
+
+実行例（`--progress json`）:
+
+```json
+{"type":"start","time":"2026-12-13T14:40:27+09:00","url":"http://127.0.0.1:8765/v.m3u8","kind":"hls","live":false,"outputs":["o.ts"],"total_bytes":null,"total_segments":2}
+{"type":"progress","time":"2026-12-13T14:40:27+09:00","downloaded_bytes":8,"total_bytes":null,"completed_segments":2,"total_segments":2,"speed_bps":5389.62618226503,"eta_seconds":0}
+{"type":"done","time":"2026-12-13T14:40:27+09:00","outputs":["o.ts"],"bytes":8,"elapsed_seconds":0.001514583}
+```
+
+`--list`:
+
+```json
+{"type":"list","time":"2026-12-13T14:40:27+09:00","url":"http://127.0.0.1:8765/m.m3u8","variants":[{"index":0,"url":"http://127.0.0.1:8765/v.m3u8","bandwidth":800000,"width":640,"height":360,"codecs":null,"frame_rate":null,"audio_group":null,"selected":true}]}
+```
+
+失敗時（出力先が既に存在する場合）:
+
+```json
+{"type":"error","time":"2026-12-13T14:40:27+09:00","code":"usage","message":"output file \"o.ts\" already exists (use --force to overwrite)"}
+```
+
+### 終了コード
+
+| コード | 意味 |
+| --- | --- |
+| 0 | 成功（ライブ録画の SIGINT 終了を含む） |
+| 1 | その他のエラー |
+| 2 | 使い方の誤り（引数、既存ファイルなど） |
+| 3 | HTTP・ネットワークエラー（リトライ上限）。ライブでは録画済みの分を保存したうえでこのコードになることがある |
+| 4 | 非対応の入力（DRM、SAMPLE-AES など） |
+| 5 | ffmpeg / remux の失敗 |
+| 130 | VOD・直接ダウンロード中の SIGINT |
+
+## 開発
+
+[mise](https://mise.jdx.dev/) でツールとタスクを管理しています。
+
+| タスク | 内容 |
+| --- | --- |
+| `mise run build` | `dist/grabz` をビルド（静的、CGO 無効） |
+| `mise run test` | `go test -race ./...` |
+| `mise run lint` | golangci-lint |
+| `mise run fmt` | フォーマット |
+| `mise run check` | フォーマット確認、lint、テスト |
+| `mise run release:snapshot` | GoReleaser のスナップショットビルド |
+| `mise run tidy` | `go mod tidy` |
+
+ffmpeg 依存のテストは ffmpeg がなければスキップされます。リリースは `v*` タグの push で GitHub Actions が GoReleaser を実行します。
+
+## ライセンス
+
+MIT。[LICENSE](LICENSE) を参照してください。
