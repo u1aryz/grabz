@@ -179,7 +179,7 @@ func setupLogging(w io.Writer, verbose, quiet bool) {
 	case quiet:
 		level = slog.LevelError
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})))
+	slog.SetDefault(slog.New(newLineHandler(w, level)))
 }
 
 // Main runs the CLI against the process environment and returns the exit code.
