@@ -126,7 +126,9 @@ func (r *barReporter) Warn(msg string) { slog.Warn(msg) }
 func (r *barReporter) RemuxStart() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.remux = r.p.AddSpinner(0, mpb.PrependDecorators(decor.Name("remuxing")),
+	r.remux = r.p.AddSpinner(0,
+		mpb.BarFillerOnComplete("✓"), mpb.BarFillerOnAbort("✗"),
+		mpb.PrependDecorators(decor.Name("remuxing")),
 		mpb.AppendDecorators(decor.Elapsed(decor.ET_STYLE_GO, decor.WCSyncSpace)))
 	r.bars = append(r.bars, r.remux)
 }

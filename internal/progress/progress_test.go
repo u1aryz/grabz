@@ -164,6 +164,27 @@ func TestBarRoutesLogsThroughProgressWriter(t *testing.T) {
 	}
 }
 
+func TestRemuxSpinnerShowsOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		done bool
+		want string
+	}{{"done", true, "✓"}, {"aborted", false, "✗"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out syncBuf
+			r := newBarMode(&out, true)
+			r.RemuxStart()
+			if tc.done {
+				r.RemuxDone()
+			}
+			r.Close()
+			if got := out.b.String(); !strings.Contains(got, "remuxing "+tc.want) {
+				t.Fatalf("remux line lacks %q: %q", tc.want, got)
+			}
+		})
+	}
+}
+
 func countType(evs []map[string]any, typ string) int {
 	n := 0
 	for _, e := range evs {
