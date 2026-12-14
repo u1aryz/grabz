@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -118,6 +119,7 @@ func (c *Client) Fetch(ctx context.Context, url string, extra http.Header, handl
 			return last
 		}
 		wait := max(backoff(c.cfg.Backoff, attempt), retryAfter)
+		slog.Warn("retrying", "attempt", fmt.Sprintf("%d/%d", attempt+1, c.cfg.Retries), "wait", wait, "err", last)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
