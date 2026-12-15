@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "postUpdateOptions": ["gomodTidy"],
   "enabledManagers": ["gomod", "mise", "github-actions"],
   "mise": { "enabled": true },
