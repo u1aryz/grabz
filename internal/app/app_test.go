@@ -86,3 +86,33 @@ func TestExistingOutputFailsBeforeNetwork(t *testing.T) {
 		t.Fatalf("err=%v code=%d", err, code)
 	}
 }
+
+func TestInterruptedUnknownSizeDownloadWithNoBytesIsDeleted(t *testing.T) {
+	downloading := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		if r.Header.Get("Range") == "bytes=0-0" {
+			_, _ = w.Write([]byte("abc"))
+			return
+		}
+		close(downloading)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "radio.bin")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-downloading
+		cancel()
+	}()
+	err := Run(ctx, opts(srv.URL+"/radio", out), &bytes.Buffer{}, &bytes.Buffer{})
+	if code, kind := Classify(err); code != ExitInterrupted || kind != "interrupted" {
+		t.Fatalf("err=%v code=%d kind=%s", err, code, kind)
+	}
+	for _, p := range []string{out, out + ".part"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s still exists", p)
+		}
+	}
+}

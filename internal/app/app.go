@@ -25,7 +25,8 @@ import (
 // ErrInterrupted is returned when the user interrupts a download.
 var ErrInterrupted = fmt.Errorf("interrupted: %w", context.Canceled)
 
-// Run downloads opts.URL. SIGINT cancels the download and removes temp files.
+// Run downloads opts.URL. SIGINT cancels the download and removes temp files, except for
+// a live HLS recording and an unknown-size direct download with data: those are saved.
 func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
@@ -131,12 +132,19 @@ func (s *session) downloadDirect(ctx context.Context, info direct.Info) error {
 	if err != nil {
 		return err
 	}
-	_, err = direct.Download(ctx, s.client, opts.URL, info, f, direct.Options{Concurrency: concurrency, Track: track})
+	n, err := direct.Download(ctx, s.client, opts.URL, info, f, direct.Options{Concurrency: concurrency, Track: track})
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		if n == 0 {
+			return ctx.Err()
+		}
+		rep.Warn(fmt.Sprintf("interrupted; saving the %d bytes downloaded so far", n))
+		ctx = context.WithoutCancel(ctx)
 	}
 	track.Finish()
 	return s.commit(ctx, final, []*outfile.Target{target})
