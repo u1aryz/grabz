@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -94,12 +95,13 @@ func TestDownloadRangedMatchesAndUsesChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, c := tmpFile(t), &counter{}
-	if err := Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 4, ChunkSize: 100 << 10, Track: c}); err != nil {
+	n, err := Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 4, ChunkSize: 100 << 10, Track: c})
+	if err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(f.Name())
-	if !bytes.Equal(got, data) {
-		t.Fatal("content mismatch")
+	if !bytes.Equal(got, data) || n != int64(len(data)) {
+		t.Fatalf("content mismatch, n=%d", n)
 	}
 	if c.n.Load() != int64(len(data)) {
 		t.Fatalf("reported %d bytes, want %d", c.n.Load(), len(data))
@@ -120,12 +122,13 @@ func TestDownloadStreamWhenNotRanged(t *testing.T) {
 		t.Fatalf("info=%+v err=%v", info, err)
 	}
 	f, c := tmpFile(t), &counter{}
-	if err := Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 4, Track: c}); err != nil {
+	n, err := Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 4, Track: c})
+	if err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(f.Name())
-	if !bytes.Equal(got, data) || c.n.Load() != int64(len(data)) {
-		t.Fatalf("mismatch: len=%d reported=%d", len(got), c.n.Load())
+	if !bytes.Equal(got, data) || c.n.Load() != int64(len(data)) || n != int64(len(data)) {
+		t.Fatalf("mismatch: len=%d reported=%d n=%d", len(got), c.n.Load(), n)
 	}
 }
 
@@ -146,7 +149,7 @@ func TestChunkRetriedAfterTruncatedBody(t *testing.T) {
 	defer srv.Close()
 	f, c := tmpFile(t), &counter{}
 	info := Info{Size: 10000, Ranged: true}
-	if err := Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 2, ChunkSize: 5000, Track: c}); err != nil {
+	if _, err := Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 2, ChunkSize: 5000, Track: c}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(f.Name())
@@ -160,8 +163,135 @@ func TestRangeIgnoredMidDownloadFails(t *testing.T) {
 		_, _ = w.Write(testData(100))
 	}))
 	defer srv.Close()
-	err := Download(context.Background(), client(), srv.URL, Info{Size: 100, Ranged: true}, tmpFile(t), Options{Concurrency: 2, Track: &counter{}})
+	_, err := Download(context.Background(), client(), srv.URL, Info{Size: 100, Ranged: true}, tmpFile(t), Options{Concurrency: 2, Track: &counter{}})
 	if err == nil {
 		t.Fatal("want error")
+	}
+}
+
+type cancelOnBytes struct {
+	counter
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnBytes) AddBytes(n int64) {
+	c.counter.AddBytes(n)
+	if n > 0 {
+		c.cancel()
+	}
+}
+
+func holdOpen(w http.ResponseWriter, r *http.Request, head []byte) {
+	_, _ = w.Write(head)
+	w.(http.Flusher).Flush()
+	<-r.Context().Done()
+}
+
+func TestUnknownSizeCancelKeepsReceivedBytes(t *testing.T) {
+	data := testData(4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		holdOpen(w, r, data)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f, c := tmpFile(t), &cancelOnBytes{cancel: cancel}
+	n, err := Download(ctx, client(), srv.URL, Info{Size: progress.Unknown}, f, Options{Concurrency: 4, Track: c})
+	if err != nil || n <= 0 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	got, _ := os.ReadFile(f.Name())
+	if int64(len(got)) != n || !bytes.Equal(got, data[:n]) || c.n.Load() != n {
+		t.Fatalf("file has %d bytes, reported %d, want %d bytes of the stream", len(got), c.n.Load(), n)
+	}
+}
+
+func TestUnknownSizeCancelWithNothingReceivedIsEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		holdOpen(w, r, nil)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	f, c := tmpFile(t), &counter{}
+	n, err := Download(ctx, client(), srv.URL, Info{Size: progress.Unknown}, f, Options{Track: c})
+	if err != nil || n != 0 || c.n.Load() != 0 {
+		t.Fatalf("n=%d reported=%d err=%v", n, c.n.Load(), err)
+	}
+}
+
+func TestUnknownSizeCancelDuringBackoffKeepsFailedAttempt(t *testing.T) {
+	data := testData(4096)
+	const prefix = 1000
+	var calls atomic.Int32
+	closed := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		conn, buf, _ := w.(http.Hijacker).Hijack()
+		_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", prefix, data[:prefix])
+		_ = buf.Flush()
+		_ = conn.Close()
+		close(closed)
+	}))
+	defer srv.Close()
+	slow := httpx.New(httpx.Config{Retries: 2, Timeout: 2 * time.Second, Backoff: time.Hour})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f, c := tmpFile(t), &counter{}
+	go func() {
+		<-closed
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	n, err := Download(ctx, slow, srv.URL, Info{Size: progress.Unknown}, f, Options{Track: c})
+	if err != nil || n != prefix {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	got, _ := os.ReadFile(f.Name())
+	if !bytes.Equal(got, data[:prefix]) || c.n.Load() != prefix {
+		t.Fatalf("file has %d bytes, reported %d, want the %d bytes of the failed attempt", len(got), c.n.Load(), prefix)
+	}
+	if calls.Load() != 1 || time.Since(start) > 5*time.Second {
+		t.Fatalf("calls=%d after %v, want the cancel to end the backoff", calls.Load(), time.Since(start))
+	}
+}
+
+func TestUnknownSizeRetryRestartsFromZero(t *testing.T) {
+	data := testData(4096)
+	const prefix = 1000
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			conn, buf, _ := w.(http.Hijacker).Hijack()
+			_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", prefix, data[:prefix])
+			_ = buf.Flush()
+			_ = conn.Close()
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+	f, c := tmpFile(t), &counter{}
+	n, err := Download(context.Background(), client(), srv.URL, Info{Size: progress.Unknown}, f, Options{Track: c})
+	got, _ := os.ReadFile(f.Name())
+	if err != nil || n != int64(len(data)) || !bytes.Equal(got, data) || c.n.Load() != n {
+		t.Fatalf("n=%d reported=%d len=%d err=%v", n, c.n.Load(), len(got), err)
+	}
+}
+
+func TestKnownSizeCancelIsAnError(t *testing.T) {
+	data := testData(4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000000")
+		holdOpen(w, r, data)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := tmpFile(t)
+	_, err := Download(ctx, client(), srv.URL, Info{Size: 1000000}, f, Options{Track: &cancelOnBytes{cancel: cancel}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v, want context.Canceled", err)
 	}
 }

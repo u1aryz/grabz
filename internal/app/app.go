@@ -131,7 +131,7 @@ func (s *session) downloadDirect(ctx context.Context, info direct.Info) error {
 	if err != nil {
 		return err
 	}
-	err = direct.Download(ctx, s.client, opts.URL, info, f, direct.Options{Concurrency: concurrency, Track: track})
+	_, err = direct.Download(ctx, s.client, opts.URL, info, f, direct.Options{Concurrency: concurrency, Track: track})
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

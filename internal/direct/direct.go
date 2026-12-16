@@ -73,31 +73,48 @@ type Options struct {
 	Track     progress.Track
 }
 
-// Download writes the resource to f. With a ranged Info it fetches chunks concurrently,
-// otherwise it streams the body from the start.
-func Download(ctx context.Context, c *httpx.Client, url string, info Info, f *os.File, opt Options) error {
+// Download writes the resource to f and returns the number of bytes f holds when err is
+// nil. With a ranged Info it fetches chunks concurrently, otherwise it streams the body
+// from the start.
+//
+// When info.Size is progress.Unknown a cancelled ctx is a normal stop: Download returns
+// nil with everything received so far in f, which may be zero bytes. With a known size a
+// cancelled ctx is an error.
+func Download(ctx context.Context, c *httpx.Client, url string, info Info, f *os.File, opt Options) (int64, error) {
 	if !info.Ranged {
-		return downloadStream(ctx, c, url, f, opt.Track)
+		return downloadStream(ctx, c, url, f, opt.Track, info.Size == progress.Unknown)
 	}
 	chunk := opt.ChunkSize
 	if chunk <= 0 {
 		chunk = DefaultChunkSize
 	}
-	return downloadRanged(ctx, c, url, f, info.Size, chunk, max(opt.Concurrency, 1), opt.Track)
+	if err := downloadRanged(ctx, c, url, f, info.Size, chunk, max(opt.Concurrency, 1), opt.Track); err != nil {
+		return 0, err
+	}
+	return info.Size, nil
 }
 
-func downloadStream(ctx context.Context, c *httpx.Client, url string, f *os.File, track progress.Track) error {
-	return c.Fetch(ctx, url, nil, func(resp *http.Response) error {
+func downloadStream(ctx context.Context, c *httpx.Client, url string, f *os.File, track progress.Track, stopOnCancel bool) (int64, error) {
+	var w *countingWriter
+	err := c.Fetch(ctx, url, nil, func(resp *http.Response) error {
 		if err := f.Truncate(0); err != nil {
 			return err
 		}
-		w := &countingWriter{w: io.NewOffsetWriter(f, 0), track: track}
-		_, err := io.Copy(w, resp.Body)
-		if err != nil {
+		if w != nil {
 			track.AddBytes(-w.n)
 		}
+		w = &countingWriter{w: io.NewOffsetWriter(f, 0), track: track}
+		_, err := io.Copy(w, resp.Body)
 		return err
 	})
+	var n int64
+	if w != nil {
+		n = w.n
+	}
+	if err != nil && stopOnCancel && ctx.Err() != nil {
+		err = nil
+	}
+	return n, err
 }
 
 func downloadRanged(ctx context.Context, c *httpx.Client, url string, f *os.File, size, chunk int64, workers int, track progress.Track) error {
