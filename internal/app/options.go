@@ -49,6 +49,9 @@ type Options struct {
 	AudioLang   string
 	Duration    time.Duration
 	Progress    progress.Mode
+
+	// ConcurrencySet is true when the user passed -j rather than taking the default.
+	ConcurrencySet bool
 }
 
 // UsageError reports invalid user input.

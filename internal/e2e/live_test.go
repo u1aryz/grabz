@@ -107,8 +107,8 @@ func TestLiveGrowsUntilEndlist(t *testing.T) {
 			t.Errorf("live progress has total_segments: %v", p)
 		}
 	}
-	if !strings.Contains(res.stderr, "ignoring -j 4") {
-		t.Errorf("no warning that -j is ignored: %s", res.stderr)
+	if strings.Contains(res.stderr, "ignoring -j") {
+		t.Errorf("warned about a -j the user did not pass: %s", res.stderr)
 	}
 }
 
@@ -118,9 +118,12 @@ func TestLiveDuration(t *testing.T) {
 	srv := newLiveServer(t, segs, growing(20, 2, false))
 	out := filepath.Join(t.TempDir(), "live.ts")
 	began := time.Now()
-	res := grabz(t, "-j", "1", "--duration", "2500ms", "-o", out, srv.URL+"/live.m3u8")
+	res := grabz(t, "-j", "8", "--duration", "2500ms", "-o", out, srv.URL+"/live.m3u8")
 	if res.code != 0 {
 		t.Fatalf("code=%d stderr=%s", res.code, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "ignoring -j 8") {
+		t.Errorf("no warning that -j is ignored: %s", res.stderr)
 	}
 	if d := time.Since(began); d > 10*time.Second {
 		t.Errorf("recording took %v", d)

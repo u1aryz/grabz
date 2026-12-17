@@ -117,6 +117,7 @@ func parseOptions(c *ucli.Command) (app.Options, error) {
 	if o.Concurrency = c.Int("concurrency"); o.Concurrency < minConcurrency || o.Concurrency > maxConcurrency {
 		return o, app.Usagef("--concurrency must be between %d and %d", minConcurrency, maxConcurrency)
 	}
+	o.ConcurrencySet = c.IsSet("concurrency")
 	if o.Type, err = parseKind(c.String("type")); err != nil {
 		return o, err
 	}

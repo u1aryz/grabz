@@ -25,7 +25,9 @@ func (s *session) fetchTracks(ctx context.Context, tracks []*hlsTrack, live bool
 	if live {
 		// Each track downloads one segment at a time.
 		if size > len(tracks) {
-			s.rep.Warn(fmt.Sprintf("live recording downloads one segment at a time per track; ignoring -j %d", size))
+			if s.opts.ConcurrencySet {
+				s.rep.Warn(fmt.Sprintf("live recording downloads one segment at a time per track; ignoring -j %d", size))
+			}
 			size = len(tracks)
 		}
 		if s.opts.Duration > 0 {
