@@ -457,3 +457,49 @@ func TestRemuxFailureKeepsInterruptedUnknownSizeDownload(t *testing.T) {
 		t.Fatalf("kept %d bytes, want a non-empty prefix of the stream", len(got))
 	}
 }
+
+func TestSecondSIGINTStopsARecordingRemux(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGINT delivery is not supported on Windows")
+	}
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("no /bin/sh")
+	}
+	t.Parallel()
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	fake := filepath.Join(dir, "ffmpeg")
+	script := "#!/bin/sh\necho $$ > '" + pidFile + ".tmp'\nmv '" + pidFile + ".tmp' '" + pidFile + "'\nexec sleep 10\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil { //nolint:gosec // test fixture must be executable
+		t.Fatal(err)
+	}
+	segs := fakeSegments(20)
+	srv := newLiveServer(t, segs, growing(20, 2, false))
+	out := filepath.Join(t.TempDir(), "live.mp4")
+	cmd, wait := startGrabz(t, "--remux", "--ffmpeg", fake, "--progress", "json", "-o", out, srv.URL+"/live.m3u8")
+	waitFor(t, "three segments", func() bool { return srv.segHits.Load() >= 3 })
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the remux to start", func() bool { return fileSize(pidFile) > 0 })
+	pid, err := strconv.Atoi(strings.TrimSpace(string(readFile(t, pidFile))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ffmpeg, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ffmpeg.Kill() })
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	res := wait()
+	if res.code != 130 {
+		t.Fatalf("code=%d, want 130; stderr=%s", res.code, res.stderr)
+	}
+	waitFor(t, "ffmpeg to stop", func() bool { return ffmpeg.Signal(syscall.Signal(0)) != nil })
+	if got := keptPart(t, res, out, out+".part"); len(got) == 0 || !bytes.HasPrefix(concat(segs), got) {
+		t.Fatalf("kept %d bytes, want a non-empty prefix of the recording", len(got))
+	}
+}

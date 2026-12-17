@@ -28,14 +28,30 @@ var ErrInterrupted = fmt.Errorf("interrupted: %w", context.Canceled)
 
 // Run downloads opts.URL. SIGINT cancels the download and removes temp files, except for
 // a live HLS recording and an unknown-size direct download with data: those are saved.
+// A second SIGINT stops saving them too and keeps the raw recording.
 func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
-	defer stop()
+	finish, stopFinish := context.WithCancel(ctx)
+	defer stopFinish()
+	ctx, interrupt := context.WithCancel(finish)
+	defer interrupt()
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, os.Interrupt)
+	defer signal.Stop(sigs)
+	go func() {
+		for _, cancel := range []context.CancelFunc{interrupt, stopFinish} {
+			select {
+			case <-sigs:
+				cancel()
+			case <-finish.Done():
+				return
+			}
+		}
+	}()
 
 	rep := progress.New(opts.Progress, stdout, stderr)
 	defer rep.Close()
 
-	err := run(ctx, opts, rep, stdout)
+	err := run(ctx, finish, opts, rep, stdout)
 	if errors.Is(err, context.Canceled) {
 		err = ErrInterrupted
 	}
@@ -54,10 +70,12 @@ type session struct {
 	stdout io.Writer
 	// ffmpeg is the located executable, set only with --remux.
 	ffmpeg string
+	// finish is cancelled by a second signal; a recording is saved under it.
+	finish context.Context
 }
 
-func run(ctx context.Context, opts Options, rep progress.Reporter, stdout io.Writer) error {
-	s := &session{opts: opts, rep: rep, stdout: stdout}
+func run(ctx, finish context.Context, opts Options, rep progress.Reporter, stdout io.Writer) error {
+	s := &session{opts: opts, rep: rep, stdout: stdout, finish: finish}
 	if opts.Remux && !opts.List {
 		if opts.Output != "" && filepath.Ext(opts.Output) == "" {
 			return Usagef("--remux needs an extension on -o %q to pick the container (for example .mp4 or .mkv)", opts.Output)
@@ -169,10 +187,11 @@ func (s *session) finalPath(ext string) string {
 // into final, otherwise it renames each into place. It then reports completion.
 //
 // A recording (a live stream, or an unknown-size download saved on SIGINT) cannot be
-// fetched again: SIGINT does not stop its remux, and a failed remux keeps its raw files.
+// fetched again: only a second SIGINT stops its remux, and a failed or stopped remux
+// keeps its raw files.
 func (s *session) commit(ctx context.Context, final string, raws []*outfile.Target, recording bool) error {
 	if recording {
-		ctx = context.WithoutCancel(ctx)
+		ctx = s.finish
 	}
 	outputs := make([]string, 0, len(raws))
 	if s.opts.Remux {
@@ -186,7 +205,11 @@ func (s *session) commit(ctx context.Context, final string, raws []*outfile.Targ
 				for _, t := range raws {
 					t.Keep()
 				}
-				s.rep.Warn("remux failed; keeping the raw recording as " + strings.Join(parts, " and "))
+				what := "remux failed"
+				if errors.Is(err, context.Canceled) {
+					what = "remux stopped"
+				}
+				s.rep.Warn(what + "; keeping the raw recording as " + strings.Join(parts, " and "))
 			}
 			return err
 		}
