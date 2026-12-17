@@ -193,6 +193,29 @@ func TestDownloadDecryptsDerivedIVAndFetchesKeyOnce(t *testing.T) {
 	}
 }
 
+func TestDownloadRejectsOversizedKeyWithoutReadingItAll(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/key" {
+			_, _ = w.Write(make([]byte, 16))
+			return
+		}
+		chunk := make([]byte, 64<<10)
+		for r.Context().Err() == nil {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	m := &Media{Segments: []Segment{{URL: srv.URL + "/s", Key: &Key{URL: srv.URL + "/key"}}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	err := Download(ctx, testClient(), m, &bytes.Buffer{}, DownloadOptions{Limiter: NewLimiter(1), Track: &countTrack{}})
+	if err == nil || !strings.Contains(err.Error(), "longer than 16 bytes") {
+		t.Fatalf("err=%v, want a key size error before the deadline", err)
+	}
+}
+
 func TestDownloadByteRangeAndInitOnce(t *testing.T) {
 	file := make([]byte, 400)
 	for i := range file {

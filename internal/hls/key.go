@@ -6,6 +6,8 @@ import (
 	"crypto/cipher"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"sync"
 
 	"github.com/u1aryz/grabz/internal/httpx"
@@ -55,8 +57,16 @@ func (kc *keyCache) get(ctx context.Context, url string) ([]byte, error) {
 	}
 	kc.mu.Unlock()
 	e.once.Do(func() {
-		e.key, e.err = kc.c.Get(ctx, url, nil)
-		if e.err == nil && len(e.key) != aes.BlockSize {
+		e.err = kc.c.Fetch(ctx, url, nil, func(resp *http.Response) error {
+			b, err := io.ReadAll(io.LimitReader(resp.Body, aes.BlockSize+1))
+			e.key = b
+			return err
+		})
+		switch {
+		case e.err != nil:
+		case len(e.key) > aes.BlockSize:
+			e.err = fmt.Errorf("key %s is longer than %d bytes", url, aes.BlockSize)
+		case len(e.key) < aes.BlockSize:
 			e.err = fmt.Errorf("key %s is %d bytes, want %d", url, len(e.key), aes.BlockSize)
 		}
 	})
