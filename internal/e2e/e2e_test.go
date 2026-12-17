@@ -165,6 +165,25 @@ func TestJSONEvents(t *testing.T) {
 	}
 }
 
+func TestJSONWarningsFollowTheStartEvent(t *testing.T) {
+	noRange := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(randomData(1 << 10))
+	}))
+	defer noRange.Close()
+	hls, _ := audioMaster(t, []string{"en"}, 0)
+	for name, args := range map[string][]string{
+		"direct without Range": {"-j", "4", noRange.URL + "/v"},
+		"hls separate audio":   {"--audio-lang", "de", hls.URL + "/index.m3u8"},
+	} {
+		out := filepath.Join(t.TempDir(), "v.ts")
+		res := grabz(t, append([]string{"--progress", "json", "-o", out}, args...)...)
+		evs := parseEvents(t, res.stdout)
+		if res.code != 0 || evs[0]["type"] != "start" || len(eventsOfType(evs, "warning")) == 0 {
+			t.Errorf("%s: code=%d first event %v, %d warnings", name, res.code, evs[0], len(eventsOfType(evs, "warning")))
+		}
+	}
+}
+
 func TestRetryOn404ThenSuccess(t *testing.T) {
 	data := randomData(1 << 20)
 	var served atomic.Int32

@@ -110,6 +110,26 @@ func TestJSONAggregatesTracksAndNullsUnknown(t *testing.T) {
 	}
 }
 
+func TestJSONWarningBeforeStartIsNotLost(t *testing.T) {
+	var out syncBuf
+	r := newJSON(&out)
+	r.Warn("early")
+	r.Fail("usage", "bad")
+	r.Close()
+	ev := out.lines()
+	if len(ev) != 2 || ev[0]["type"] != "warning" || ev[0]["message"] != "early" || ev[1]["type"] != "error" {
+		t.Fatalf("events: %v", ev)
+	}
+
+	out = syncBuf{}
+	r = newJSON(&out)
+	r.Warn("early")
+	r.Close()
+	if ev := out.lines(); len(ev) != 1 || ev[0]["message"] != "early" {
+		t.Fatalf("events: %v", ev)
+	}
+}
+
 func TestJSONError(t *testing.T) {
 	var out syncBuf
 	r := newJSON(&out)

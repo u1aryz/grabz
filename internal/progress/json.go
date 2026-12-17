@@ -23,6 +23,8 @@ type jsonReporter struct {
 	lastBytes int64
 	lastSegs  int64
 	emitted   bool
+	// pending holds the warnings raised before Start, which must come after the start event.
+	pending   []warningEvent
 	stop      chan struct{}
 	stopped   chan struct{}
 	closeOnce sync.Once
@@ -119,6 +121,7 @@ func (r *jsonReporter) Start(s Start) {
 		event: r.ev("start"), URL: s.URL, Kind: s.Kind, Live: s.Live, Outputs: s.Outputs,
 		TotalBytes: orNull(s.TotalBytes, Unknown), TotalSegments: orNull(s.TotalSegments, Unknown),
 	})
+	r.flushPending()
 	r.stop = make(chan struct{})
 	r.stopped = make(chan struct{})
 	go r.tick(r.stop, r.stopped)
@@ -230,7 +233,20 @@ func (r *jsonReporter) Warn(msg string) {
 	slog.Warn(msg)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.emit(warningEvent{event: r.ev("warning"), Message: msg})
+	ev := warningEvent{event: r.ev("warning"), Message: msg}
+	if r.started.IsZero() {
+		r.pending = append(r.pending, ev)
+		return
+	}
+	r.emit(ev)
+}
+
+// flushPending writes the warnings held back before Start. Callers hold r.mu.
+func (r *jsonReporter) flushPending() {
+	for _, ev := range r.pending {
+		r.emit(ev)
+	}
+	r.pending = nil
 }
 
 func (r *jsonReporter) RemuxStart() { r.remux("start") }
@@ -270,7 +286,13 @@ func (r *jsonReporter) Fail(code, msg string) {
 	r.halt()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.flushPending()
 	r.emit(errorEvent{event: r.ev("error"), Code: code, Message: msg})
 }
 
-func (r *jsonReporter) Close() { r.halt() }
+func (r *jsonReporter) Close() {
+	r.halt()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.flushPending()
+}
