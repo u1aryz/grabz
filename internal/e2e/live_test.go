@@ -393,3 +393,61 @@ func TestLiveFailureWithNothingRecordedIsPlainError(t *testing.T) {
 		t.Error("output exists")
 	}
 }
+
+// stalledLiveServer serves a live playlist whose only segment never finishes; segment
+// is signalled when its request arrives.
+func stalledLiveServer(t *testing.T) (srv *httptest.Server, segment <-chan struct{}) {
+	t.Helper()
+	ch := make(chan struct{}, 1)
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/live.m3u8" {
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n"))
+			return
+		}
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv, ch
+}
+
+func TestLiveEndingBeforeAnySegment(t *testing.T) {
+	t.Parallel()
+	t.Run("duration", func(t *testing.T) {
+		t.Parallel()
+		srv, _ := stalledLiveServer(t)
+		outDir := t.TempDir()
+		out := filepath.Join(outDir, "live.ts")
+		if res := grabz(t, "--duration", "300ms", "-o", out, srv.URL+"/live.m3u8"); res.code != 1 {
+			t.Fatalf("code=%d, want 1; stderr=%s", res.code, res.stderr)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Error("output exists")
+		}
+		noLeftovers(t, outDir)
+	})
+	t.Run("SIGINT", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("SIGINT delivery is not supported on Windows")
+		}
+		t.Parallel()
+		srv, segment := stalledLiveServer(t)
+		outDir := t.TempDir()
+		out := filepath.Join(outDir, "live.ts")
+		cmd, wait := startGrabz(t, "-o", out, srv.URL+"/live.m3u8")
+		<-segment
+		if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		if res := wait(); res.code != 130 {
+			t.Fatalf("code=%d, want 130; stderr=%s", res.code, res.stderr)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Error("output exists")
+		}
+		noLeftovers(t, outDir)
+	})
+}
