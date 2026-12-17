@@ -7,11 +7,13 @@ import (
 	"crypto/cipher"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -249,6 +251,41 @@ func TestDownloadByteRangeRetriedAfterMismatchedContentRange(t *testing.T) {
 				t.Fatalf("out=%q bytes=%d calls=%d", out.String(), tr.bytes.Load(), calls.Load())
 			}
 		})
+	}
+}
+
+func TestDownloadRetriesEmptySegmentAndInit(t *testing.T) {
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		first := hits[r.URL.Path] == 1
+		mu.Unlock()
+		if !first {
+			_, _ = io.WriteString(w, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	m := &Media{Segments: []Segment{{URL: srv.URL + "/seg", Init: &Init{URL: srv.URL + "/init"}}}}
+	c := httpx.New(httpx.Config{Retries: 1, Timeout: 5 * time.Second, Backoff: time.Millisecond})
+	var out bytes.Buffer
+	if err := Download(t.Context(), c, m, &out, DownloadOptions{Limiter: NewLimiter(1), Track: &countTrack{}}); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "/init/seg" {
+		t.Fatalf("out=%q, want the retried init and segment", out.String())
+	}
+}
+
+func TestDownloadEmptySegmentFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	m := &Media{Segments: []Segment{{URL: srv.URL + "/seg"}}}
+	err := Download(t.Context(), testClient(), m, &bytes.Buffer{}, DownloadOptions{Limiter: NewLimiter(1), Track: &countTrack{}})
+	var he *httpx.Error
+	if !errors.As(err, &he) {
+		t.Fatalf("err=%v, want an *httpx.Error", err)
 	}
 }
 

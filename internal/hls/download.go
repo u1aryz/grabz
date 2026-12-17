@@ -110,7 +110,11 @@ func (f *fetcher) blob(ctx context.Context, url string, rng *ByteRange, key *Key
 		}
 		cr := &countingReader{r: body, track: f.track}
 		b, err := io.ReadAll(cr)
-		if err == nil && rng != nil && int64(len(b)) != rng.Length {
+		switch {
+		case err != nil:
+		case len(b) == 0:
+			err = httpx.Retryable(errors.New("empty response body"))
+		case rng != nil && int64(len(b)) != rng.Length:
 			err = httpx.Retryable(io.ErrUnexpectedEOF)
 		}
 		if err != nil {
