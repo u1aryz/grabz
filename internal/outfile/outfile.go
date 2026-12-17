@@ -53,9 +53,13 @@ func New(final string, force bool) (*Target, error) {
 // the raw audio track that --remux merges into the final file. Cleanup removes it.
 func Scratch(part string) *Target { return &Target{Part: part} }
 
-// Create opens the temp file for reading and writing, truncating it.
+// Create creates the temp file for writing. It first removes whatever is at the temp
+// path, so a symlink placed there is replaced instead of followed.
 func (t *Target) Create() (*os.File, error) {
-	return os.OpenFile(t.Part, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644) //nolint:gosec // output path is chosen by the user
+	if err := os.Remove(t.Part); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return os.OpenFile(t.Part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) //nolint:gosec // output path is chosen by the user
 }
 
 // Commit renames the temp file over the final path.

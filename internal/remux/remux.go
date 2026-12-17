@@ -84,6 +84,10 @@ func Args(inputs []string, output string) []string {
 // in the error and shown nowhere else.
 func Run(ctx context.Context, ffmpeg string, inputs []string, final string) error {
 	part := PartPath(final)
+	// ffmpeg follows a symlink at its output path; remove one so it writes a new file.
+	if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
+		return &Error{Msg: "cannot remove the old remux output", Err: err}
+	}
 	defer func() { _ = os.Remove(part) }()
 	cmd := exec.CommandContext(ctx, ffmpeg, Args(inputs, part)...) //nolint:gosec // ffmpeg path is chosen by the user
 	var stderr bytes.Buffer

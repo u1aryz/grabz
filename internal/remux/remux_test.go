@@ -79,6 +79,35 @@ func TestLocateFlagWins(t *testing.T) {
 	}
 }
 
+func TestRunReplacesASymlinkAtThePartPath(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("no /bin/sh")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "ffmpeg")
+	script := "#!/bin/sh\nfor last; do :; done\necho remuxed > \"$last\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil { //nolint:gosec // test fixture must be executable
+		t.Fatal(err)
+	}
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(dir, "o.mp4")
+	if err := os.Symlink(victim, PartPath(final)); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+	if err := Run(t.Context(), fake, []string{"in"}, final); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "old" {
+		t.Fatalf("symlink target overwritten: %q", b)
+	}
+	if b, _ := os.ReadFile(final); string(b) != "remuxed\n" {
+		t.Fatalf("final = %q", b)
+	}
+}
+
 func TestRunFailureCarriesStderrAndLeavesNoPart(t *testing.T) {
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skip("no /bin/sh")

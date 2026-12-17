@@ -48,6 +48,30 @@ func TestCommitReplacesAndCreatesParents(t *testing.T) {
 	}
 }
 
+func TestCreateReplacesASymlinkInsteadOfFollowingIt(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tg, _ := New(filepath.Join(dir, "a.mp4"), false)
+	if err := os.Symlink(victim, tg.Part); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+	f, err := tg.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("new")
+	_ = f.Close()
+	if b, _ := os.ReadFile(victim); string(b) != "old" {
+		t.Fatalf("symlink target overwritten: %q", b)
+	}
+	if fi, err := os.Lstat(tg.Part); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("part is not a regular file: %v %v", fi, err)
+	}
+}
+
 func TestCleanupRemovesPart(t *testing.T) {
 	tg, _ := New(filepath.Join(t.TempDir(), "a"), false)
 	f, _ := tg.Create()
