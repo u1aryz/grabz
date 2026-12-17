@@ -70,6 +70,7 @@ grabz --duration 1h -o live.ts https://example.com/live.m3u8
 - 書き込みは `<出力>.part` に行い、成功時に rename します。
 - User-Agent: 既定は `grabz/<バージョン>` です。`--user-agent` で変更できます。
 - ヘッダーの優先順位: `-H` は `--user-agent`（既定値を含む）と `--referer` より優先します（curl と同じ）。ただし `-H` の `Range` は送りません。`Range` は grabz が分割取得などで必要なときだけ付けます。`-H` の `Host` はリクエストの Host として送り、別ホストへのリダイレクト先には送りません（curl と同じ）。
+- `-H` の送り先: `-H` のヘッダーは、プレイリストが指す別ホストのセグメントや鍵を含め、すべてのリクエストに付きます。リダイレクト先にも付きますが、別ドメインへのリダイレクトでは `Authorization` や `Cookie` などを送りません。
 - リトライ: `--retries`（既定 5）回まで、指数バックオフで再試行します。再試行の対象になる HTTP ステータスは `internal/httpx/httpx.go` の `retryableStatus` に定義しています。`Retry-After` も尊重します。
 - 別音声: HLS に別ファイルの音声トラックがある場合、`--remux` なしでは `<名前>.<ext>`（映像）と `<名前>.audio.<ext>`（音声）の 2 ファイルを保存し、警告を出します。`--remux` ではひとつのファイルに結合します。`--audio-lang` で音声の言語を選べます。
 - remux: コンテナは `-o` の拡張子で決まり（`.mp4`、`.mkv`、`.mov`、`.ts` など）、`-o` がなければ `.mp4` です。`-o` に拡張子がないとエラーです。MP4/MOV では `-movflags +faststart` を付けます。直接ダウンロードにも使えます。`--remux` なしでは、出力の拡張子とストリームのコンテナが合わないとエラーになります。
