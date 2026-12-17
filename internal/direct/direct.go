@@ -75,6 +75,10 @@ type Options struct {
 // When info.Size is progress.Unknown a cancelled ctx is a normal stop: Download returns
 // nil with everything received so far in f, which may be zero bytes. With a known size a
 // cancelled ctx is an error.
+//
+// A stream of unknown size cannot be fetched again from where it broke, so a failed read
+// after data arrived is not retried: Download returns an *httpx.Error together with n > 0,
+// the bytes f holds. Every other error comes with n == 0.
 func Download(ctx context.Context, c *httpx.Client, url string, info Info, f *os.File, opt Options) (int64, error) {
 	if !info.Ranged {
 		return downloadStream(ctx, c, url, f, opt.Track, info.Size == progress.Unknown)
@@ -89,8 +93,9 @@ func Download(ctx context.Context, c *httpx.Client, url string, info Info, f *os
 	return info.Size, nil
 }
 
-func downloadStream(ctx context.Context, c *httpx.Client, url string, f *os.File, track progress.Track, stopOnCancel bool) (int64, error) {
+func downloadStream(ctx context.Context, c *httpx.Client, url string, f *os.File, track progress.Track, unknownSize bool) (int64, error) {
 	var w *countingWriter
+	var broken error
 	err := c.Fetch(ctx, url, nil, func(resp *http.Response) error {
 		if err := f.Truncate(0); err != nil {
 			return err
@@ -100,16 +105,23 @@ func downloadStream(ctx context.Context, c *httpx.Client, url string, f *os.File
 		}
 		w = &countingWriter{w: io.NewOffsetWriter(f, 0), track: track}
 		_, err := io.Copy(w, resp.Body)
+		if err != nil && unknownSize && w.n > 0 && w.err == nil && ctx.Err() == nil {
+			broken = &httpx.Error{URL: url, Err: err}
+			return nil
+		}
 		return err
 	})
+	if broken != nil {
+		return w.n, broken
+	}
+	if err != nil && (!unknownSize || ctx.Err() == nil) {
+		return 0, err
+	}
 	var n int64
 	if w != nil {
 		n = w.n
 	}
-	if err != nil && stopOnCancel && ctx.Err() != nil {
-		err = nil
-	}
-	return n, err
+	return n, nil
 }
 
 func downloadRanged(ctx context.Context, c *httpx.Client, url string, f *os.File, info Info, chunk int64, workers int, track progress.Track) error {
@@ -154,16 +166,17 @@ func fetchRange(ctx context.Context, c *httpx.Client, url string, f *os.File, in
 	})
 }
 
-// countingWriter reports written bytes to the track as they land.
+// countingWriter reports written bytes to the track as they land. err is the last write error.
 type countingWriter struct {
 	w     io.Writer
 	track progress.Track
 	n     int64
+	err   error
 }
 
 func (cw *countingWriter) Write(p []byte) (int, error) {
 	n, err := cw.w.Write(p)
-	cw.n += int64(n)
+	cw.n, cw.err = cw.n+int64(n), err
 	cw.track.AddBytes(int64(n))
 	return n, err
 }

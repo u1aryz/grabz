@@ -2,12 +2,15 @@ package e2e
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -114,5 +117,50 @@ func TestSIGINTUnknownSizeDirectRemux(t *testing.T) {
 	}
 	if strings.Join(statuses, ",") != "start,done" {
 		t.Errorf("remux events = %v, want start and done", statuses)
+	}
+}
+
+func TestUnknownSizeDirectKeepsDataWhenTheStreamBreaks(t *testing.T) {
+	t.Parallel()
+	data := randomData(64 << 10)
+	const prefix = 10000
+	var downloads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "" && downloads.Add(1) == 1 {
+			conn, buf, _ := w.(http.Hijacker).Hijack()
+			_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", prefix, data[:prefix])
+			_ = buf.Flush()
+			_ = conn.Close()
+			return
+		}
+		w.(http.Flusher).Flush()
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+	outDir := t.TempDir()
+	out := filepath.Join(outDir, "v.bin")
+	res := grabz(t, "--progress", "json", "-o", out, srv.URL+"/v.bin")
+	if res.code != 3 {
+		t.Fatalf("code=%d, want 3; stderr=%s", res.code, res.stderr)
+	}
+	if !bytes.Equal(readFile(t, out), data[:prefix]) {
+		t.Fatal("output is not the bytes received before the break")
+	}
+	if n := downloads.Load(); n != 1 {
+		t.Errorf("%d download requests, want no retry after data arrived", n)
+	}
+	noLeftovers(t, outDir)
+	evs := parseEvents(t, res.stdout)
+	var order []string
+	for _, e := range evs {
+		if ty := e["type"].(string); ty == "done" || ty == "error" || ty == "warning" {
+			order = append(order, ty)
+		}
+	}
+	if len(order) < 3 || !slices.Equal(order[len(order)-3:], []string{"warning", "done", "error"}) {
+		t.Fatalf("event order = %v", order)
+	}
+	if e := eventsOfType(evs, "error")[0]; e["code"] != "http" {
+		t.Errorf("error: %v", e)
 	}
 }

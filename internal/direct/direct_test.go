@@ -312,63 +312,52 @@ func TestUnknownSizeCancelWithNothingReceivedIsEmpty(t *testing.T) {
 	}
 }
 
-func TestUnknownSizeCancelDuringBackoffKeepsFailedAttempt(t *testing.T) {
-	data := testData(4096)
-	const prefix = 1000
-	var calls atomic.Int32
-	closed := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		conn, buf, _ := w.(http.Hijacker).Hijack()
-		_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", prefix, data[:prefix])
-		_ = buf.Flush()
-		_ = conn.Close()
-		close(closed)
-	}))
-	defer srv.Close()
-	slow := httpx.New(httpx.Config{Retries: 2, Timeout: 2 * time.Second, Backoff: time.Hour})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f, c := tmpFile(t), &counter{}
-	go func() {
-		<-closed
-		time.Sleep(100 * time.Millisecond)
-		cancel()
-	}()
-	start := time.Now()
-	n, err := Download(ctx, slow, srv.URL, Info{Size: progress.Unknown}, f, Options{Track: c})
-	if err != nil || n != prefix {
-		t.Fatalf("n=%d err=%v", n, err)
-	}
-	got, _ := os.ReadFile(f.Name())
-	if !bytes.Equal(got, data[:prefix]) || c.n.Load() != prefix {
-		t.Fatalf("file has %d bytes, reported %d, want the %d bytes of the failed attempt", len(got), c.n.Load(), prefix)
-	}
-	if calls.Load() != 1 || time.Since(start) > 5*time.Second {
-		t.Fatalf("calls=%d after %v, want the cancel to end the backoff", calls.Load(), time.Since(start))
-	}
-}
-
-func TestUnknownSizeRetryRestartsFromZero(t *testing.T) {
-	data := testData(4096)
-	const prefix = 1000
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// brokenStream answers its first request with the first prefix bytes of data and then
+// drops the connection, and later requests with all of data.
+func brokenStream(data []byte, prefix int, calls *atomic.Int32) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
 			conn, buf, _ := w.(http.Hijacker).Hijack()
-			_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", prefix, data[:prefix])
+			_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+			if prefix > 0 {
+				_, _ = fmt.Fprintf(buf, "%x\r\n%s\r\n", prefix, data[:prefix])
+			}
 			_ = buf.Flush()
 			_ = conn.Close()
 			return
 		}
 		_, _ = w.Write(data)
 	}))
+}
+
+func TestUnknownSizeBreakKeepsReceivedBytes(t *testing.T) {
+	data := testData(4096)
+	const prefix = 1000
+	var calls atomic.Int32
+	srv := brokenStream(data, prefix, &calls)
+	defer srv.Close()
+	f, c := tmpFile(t), &counter{}
+	n, err := Download(context.Background(), client(), srv.URL, Info{Size: progress.Unknown}, f, Options{Track: c})
+	var he *httpx.Error
+	if !errors.As(err, &he) || n != prefix {
+		t.Fatalf("n=%d err=%v, want %d bytes and an HTTP error", n, err, prefix)
+	}
+	got, _ := os.ReadFile(f.Name())
+	if !bytes.Equal(got, data[:prefix]) || c.n.Load() != prefix || calls.Load() != 1 {
+		t.Fatalf("file has %d bytes, reported %d, calls=%d; want the %d bytes received and no retry", len(got), c.n.Load(), calls.Load(), prefix)
+	}
+}
+
+func TestUnknownSizeBreakBeforeAnyByteRetries(t *testing.T) {
+	data := testData(4096)
+	var calls atomic.Int32
+	srv := brokenStream(data, 0, &calls)
 	defer srv.Close()
 	f, c := tmpFile(t), &counter{}
 	n, err := Download(context.Background(), client(), srv.URL, Info{Size: progress.Unknown}, f, Options{Track: c})
 	got, _ := os.ReadFile(f.Name())
-	if err != nil || n != int64(len(data)) || !bytes.Equal(got, data) || c.n.Load() != n {
-		t.Fatalf("n=%d reported=%d len=%d err=%v", n, c.n.Load(), len(got), err)
+	if err != nil || n != int64(len(data)) || !bytes.Equal(got, data) || c.n.Load() != n || calls.Load() != 2 {
+		t.Fatalf("n=%d reported=%d len=%d calls=%d err=%v", n, c.n.Load(), len(got), calls.Load(), err)
 	}
 }
 

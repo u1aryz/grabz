@@ -153,21 +153,30 @@ func (s *session) downloadDirect(ctx context.Context, info direct.Info) error {
 		return err
 	}
 	n, err := direct.Download(ctx, s.client, opts.URL, info, f, direct.Options{Concurrency: concurrency, Track: track})
+	var lost error
+	if err != nil && n > 0 {
+		lost, err = err, nil
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return err
 	}
-	saving := ctx.Err() != nil
-	if saving {
-		if n == 0 {
-			return ctx.Err()
-		}
+	saving := lost != nil || ctx.Err() != nil
+	switch {
+	case lost != nil:
+		rep.Warn(fmt.Sprintf("the stream broke (%v); saving the %d bytes downloaded so far", lost, n))
+	case saving && n == 0:
+		return ctx.Err()
+	case saving:
 		rep.Warn(fmt.Sprintf("interrupted; saving the %d bytes downloaded so far", n))
 	}
 	track.Finish()
-	return s.commit(ctx, final, []*outfile.Target{target}, saving)
+	if err := s.commit(ctx, final, []*outfile.Target{target}, saving); err != nil {
+		return err
+	}
+	return lost
 }
 
 // finalPath returns the user's -o path, or the default name. With --remux the container
@@ -187,9 +196,9 @@ func (s *session) finalPath(ext string) string {
 // commit turns the downloaded raw files into the outputs: with --remux it merges them
 // into final, otherwise it renames each into place. It then reports completion.
 //
-// A recording (a live stream, or an unknown-size download saved on SIGINT) cannot be
-// fetched again: only a second SIGINT stops its remux, and a failed or stopped remux
-// keeps its raw files.
+// A recording (a live stream, or an unknown-size download saved on SIGINT or after it
+// broke) cannot be fetched again: only a second signal stops its remux, and a failed or
+// stopped remux keeps its raw files.
 func (s *session) commit(ctx context.Context, final string, raws []*outfile.Target, recording bool) error {
 	if recording {
 		ctx = s.finish
