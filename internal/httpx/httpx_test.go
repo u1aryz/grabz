@@ -83,6 +83,38 @@ func TestHeaderRangeNeverSent(t *testing.T) {
 	}
 }
 
+func TestHeaderHostSetsRequestHost(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Host
+	}))
+	defer srv.Close()
+	c := New(Config{Headers: http.Header{"Host": {"video.example"}}, Timeout: time.Second})
+	if _, err := c.Get(context.Background(), srv.URL, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got != "video.example" {
+		t.Errorf("Host = %q, want %q", got, "video.example")
+	}
+}
+
+func TestHeaderHostNotSentToRedirectTargetOnAnotherHost(t *testing.T) {
+	var got string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Host
+	}))
+	defer target.Close()
+	srv := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusFound))
+	defer srv.Close()
+	c := New(Config{Headers: http.Header{"Host": {"video.example"}}, Timeout: time.Second})
+	if _, err := c.Get(context.Background(), srv.URL, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := target.Listener.Addr().String(); got != want {
+		t.Errorf("Host = %q, want %q", got, want)
+	}
+}
+
 func TestRetryStatusThenSuccess(t *testing.T) {
 	for _, status := range []int{404, 429, 500, 503} {
 		var n atomic.Int32
