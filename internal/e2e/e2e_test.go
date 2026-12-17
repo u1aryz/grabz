@@ -72,6 +72,10 @@ func exitCode(t *testing.T, err error) int {
 func randomData(n int) []byte {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
+	// A leading # or UTF-8 BOM makes grabz sniff the body for a playlist.
+	if b[0] == '#' || b[0] == 0xEF {
+		b[0] = 0
+	}
 	return b
 }
 

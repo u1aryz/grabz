@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -389,6 +390,23 @@ func TestHLSJSONEvents(t *testing.T) {
 	}
 	if last["type"] != "done" || last["bytes"] != float64(len(want)) {
 		t.Fatalf("done: %v", last)
+	}
+}
+
+func TestHLSPlaylistWithBOMIsDetected(t *testing.T) {
+	files, want := segs("seg", ".ts", 3)
+	files["/play"] = "\xef\xbb\xbf" + mediaPlaylist(3, "seg", ".ts", "")
+	ranged := newHLSServer(t, 0, files)
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, files[r.URL.Path])
+	}))
+	defer plain.Close()
+	for name, url := range map[string]string{"ranged": ranged.URL, "without Range": plain.URL} {
+		out := filepath.Join(t.TempDir(), "v.ts")
+		res := grabz(t, "-o", out, url+"/play")
+		if res.code != 0 || !bytes.Equal(readFile(t, out), want) {
+			t.Errorf("%s: code=%d stderr=%s", name, res.code, res.stderr)
+		}
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,7 +64,7 @@ func TestProbeWithoutRange(t *testing.T) {
 	}))
 	defer srv.Close()
 	info, err := Probe(context.Background(), client(), srv.URL)
-	if err != nil || info.Ranged || info.Size != 12 || string(info.Head) != "#EXTM3U" {
+	if err != nil || info.Ranged || info.Size != 12 || !strings.HasPrefix(string(info.Head), "#EXTM3U") {
 		t.Fatalf("info=%+v err=%v", info, err)
 	}
 }

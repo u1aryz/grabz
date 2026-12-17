@@ -18,8 +18,9 @@ import (
 // DefaultChunkSize is the size of one Range request.
 const DefaultChunkSize = 8 << 20
 
-// sniffLen is how many leading bytes Probe keeps for content detection.
-const sniffLen = 7
+// sniffLen is how many leading bytes Probe keeps for content detection: enough for
+// #EXTM3U after a UTF-8 BOM.
+const sniffLen = 10
 
 // Info describes what Probe learned about a URL.
 type Info struct {

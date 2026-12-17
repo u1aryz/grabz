@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -247,7 +246,13 @@ func hasPlaylistExt(rawURL string) bool {
 
 var playlistContentTypes = []string{"application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl"}
 
+const (
+	playlistMagic = "#EXTM3U"
+	utf8BOM       = "\xef\xbb\xbf"
+)
+
 // detectHLS applies the Content-Type and #EXTM3U rules after the URL extension rule.
+// #EXTM3U may follow a UTF-8 BOM.
 func detectHLS(ctx context.Context, c *httpx.Client, rawURL string, info direct.Info) (bool, error) {
 	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(info.ContentType, ";", 2)[0]))
 	for _, t := range playlistContentTypes {
@@ -255,26 +260,28 @@ func detectHLS(ctx context.Context, c *httpx.Client, rawURL string, info direct.
 			return true, nil
 		}
 	}
-	const magic = "#EXTM3U"
-	head := info.Head
-	if len(head) == 0 || head[0] != '#' {
-		return false, nil
-	}
-	if len(head) < len(magic) && info.Ranged {
+	head := string(info.Head)
+	// A ranged probe reads one byte, too few to tell; fetch more if it may start a playlist.
+	if info.Ranged && head != "" && !isPlaylist(head) &&
+		(strings.HasPrefix(playlistMagic, head) || strings.HasPrefix(utf8BOM+playlistMagic, head)) {
 		full, err := sniff(ctx, c, rawURL)
 		if err != nil {
 			return false, err
 		}
-		head = full
+		head = string(full)
 	}
-	return bytes.HasPrefix(head, []byte(magic)), nil
+	return isPlaylist(head), nil
+}
+
+func isPlaylist(head string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(head, utf8BOM), playlistMagic)
 }
 
 // sniff fetches the first bytes of url without a Range header.
 func sniff(ctx context.Context, c *httpx.Client, rawURL string) ([]byte, error) {
 	var head []byte
 	err := c.Fetch(ctx, rawURL, nil, func(resp *http.Response) error {
-		b, err := io.ReadAll(io.LimitReader(resp.Body, int64(len("#EXTM3U"))))
+		b, err := io.ReadAll(io.LimitReader(resp.Body, int64(len(utf8BOM+playlistMagic))))
 		head = b
 		return err
 	})
