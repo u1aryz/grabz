@@ -110,12 +110,32 @@ GLOBAL OPTIONS:
    --quality string                                           HLS variant: best, worst or a max height (default: "best")
    --list                                                     list HLS variants and exit
    --audio-lang string                                        HLS audio rendition language
-   --duration duration                                        maximum live recording time (default: 0s)
+   --duration duration                                        maximum live recording time (without it, live recording runs until ENDLIST or SIGINT) (default: 0s)
    --progress string                                          progress output: auto, bar, json or none (default: "auto")
    --verbose, -v                                              debug logging
    --quiet, -q                                                errors only
    --version                                                  print version
    --help, -h                                                 show help
+
+JSON OUTPUT (--progress json):
+   stdout gets one NDJSON event per line; logs go to stderr. Every event has "type" and "time".
+   start     url, kind (hls|direct), live, outputs, total_bytes, total_segments
+   progress  downloaded_bytes, total_bytes, completed_segments, total_segments, speed_bps, eta_seconds
+   warning   message
+   remux     status (start|done)
+   done      outputs, bytes, elapsed_seconds
+   list      url, variants (with --list)
+   error     code (usage|http|unsupported|remux|interrupted|internal), message
+   A partial live or unknown-size recording can end with "done" followed by "error".
+
+EXIT CODES:
+   0    success (including SIGINT that saved a live or unknown-size recording)
+   1    other error
+   2    usage error (bad arguments, output already exists without --force)
+   3    HTTP or network error after retries
+   4    unsupported input (DRM, SAMPLE-AES, ...)
+   5    ffmpeg / remux failure
+   130  interrupted by SIGINT or SIGTERM
 ```
 
 ## 外部プログラムからの利用

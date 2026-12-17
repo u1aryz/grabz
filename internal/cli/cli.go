@@ -28,10 +28,11 @@ const (
 func Run(ctx context.Context, version string, args []string, stdout, stderr io.Writer) int {
 	var runErr error
 	cmd := &ucli.Command{
-		Name:            "grabz",
-		Usage:           "download a video from a URL (HLS or direct file)",
-		UsageText:       "grabz [flags] <URL>",
-		HideHelpCommand: true,
+		Name:                          "grabz",
+		Usage:                         "download a video from a URL (HLS or direct file)",
+		UsageText:                     "grabz [flags] <URL>",
+		HideHelpCommand:               true,
+		CustomRootCommandHelpTemplate: ucli.RootCommandHelpTemplate + helpFooter,
 		// Header values such as Accept-Language contain commas.
 		DisableSliceFlagSeparator: true,
 		Writer:                    stdout,
@@ -75,6 +76,29 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 	return code
 }
 
+var helpFooter = fmt.Sprintf(`
+JSON OUTPUT (--progress json):
+   stdout gets one NDJSON event per line; logs go to stderr. Every event has "type" and "time".
+   start     url, kind (hls|direct), live, outputs, total_bytes, total_segments
+   progress  downloaded_bytes, total_bytes, completed_segments, total_segments, speed_bps, eta_seconds
+   warning   message
+   remux     status (start|done)
+   done      outputs, bytes, elapsed_seconds
+   list      url, variants (with --list)
+   error     code (usage|http|unsupported|remux|interrupted|internal), message
+   A partial live or unknown-size recording can end with "done" followed by "error".
+
+EXIT CODES:
+   %-4d success (including SIGINT that saved a live or unknown-size recording)
+   %-4d other error
+   %-4d usage error (bad arguments, output already exists without --force)
+   %-4d HTTP or network error after retries
+   %-4d unsupported input (DRM, SAMPLE-AES, ...)
+   %-4d ffmpeg / remux failure
+   %-4d interrupted by SIGINT or SIGTERM
+`,
+	app.ExitOK, app.ExitOther, app.ExitUsage, app.ExitHTTP, app.ExitUnsupported, app.ExitRemux, app.ExitInterrupted)
+
 // progressIsJSON reports whether args ask for --progress json. It reads the raw arguments
 // because a flag that fails to parse stops urfave/cli before it reaches the later flags.
 func progressIsJSON(args []string) bool {
@@ -110,7 +134,7 @@ func flags(version string) []ucli.Flag {
 		&ucli.StringFlag{Name: "quality", Value: "best", Usage: "HLS variant: best, worst or a max height"},
 		&ucli.BoolFlag{Name: "list", Usage: "list HLS variants and exit"},
 		&ucli.StringFlag{Name: "audio-lang", Usage: "HLS audio rendition language"},
-		&ucli.DurationFlag{Name: "duration", Usage: "maximum live recording time"},
+		&ucli.DurationFlag{Name: "duration", Usage: "maximum live recording time (without it, live recording runs until ENDLIST or SIGINT)"},
 		&ucli.StringFlag{Name: "progress", Value: "auto", Usage: "progress output: auto, bar, json or none"},
 		&ucli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "debug logging"},
 		&ucli.BoolFlag{Name: "quiet", Aliases: []string{"q"}, Usage: "errors only"},

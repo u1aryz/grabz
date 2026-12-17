@@ -20,7 +20,8 @@ func TestVersionAndHelp(t *testing.T) {
 		t.Fatalf("version: %d %q", code, out)
 	}
 	code, out, _ = run("--help")
-	if code != 0 || !strings.Contains(out, "--concurrency") || !strings.Contains(out, "--remux") {
+	if code != 0 || !strings.Contains(out, "--concurrency") || !strings.Contains(out, "--remux") ||
+		!strings.Contains(out, "EXIT CODES:") || !strings.Contains(out, "JSON OUTPUT") {
 		t.Fatalf("help: %d %q", code, out)
 	}
 }
