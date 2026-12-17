@@ -35,10 +35,16 @@ type liveCursor struct {
 }
 
 // fresh returns the segments of one playlist load that were not downloaded yet, and how
-// many sequence numbers fell out of the playlist window before they could be.
-func (c *liveCursor) fresh(segs []Segment) (fresh []Segment, lost uint64) {
+// many sequence numbers fell out of the playlist window before they could be. A window
+// that ends further behind the cursor than it is long is not a stale copy of an earlier
+// load but a restarted media sequence: fresh then starts over from the window, as on the
+// first load, and reports restarted.
+func (c *liveCursor) fresh(segs []Segment) (fresh []Segment, lost uint64, restarted bool) {
 	if len(segs) == 0 {
-		return nil, 0
+		return nil, 0, false
+	}
+	if c.started && segs[len(segs)-1].Seq+uint64(len(segs))+1 < c.next {
+		c.started, restarted = false, true
 	}
 	if c.started && segs[0].Seq > c.next {
 		lost = segs[0].Seq - c.next
@@ -48,7 +54,7 @@ func (c *liveCursor) fresh(segs []Segment) (fresh []Segment, lost uint64) {
 			fresh = append(fresh, s)
 		}
 	}
-	return fresh, lost
+	return fresh, lost, restarted
 }
 
 // advance records that the segment with sequence number seq is written.
@@ -89,7 +95,10 @@ func Record(ctx context.Context, c *httpx.Client, m *Media, w io.Writer, opt Liv
 	var prevInit *Init
 	written := 0
 	for {
-		fresh, lost := cur.fresh(m.Segments)
+		fresh, lost, restarted := cur.fresh(m.Segments)
+		if restarted && opt.Warn != nil {
+			opt.Warn(fmt.Sprintf("the media sequence restarted at %d; recording the new playlist window from its start", m.Segments[0].Seq))
+		}
 		if lost > 0 && opt.Warn != nil {
 			opt.Warn(fmt.Sprintf("%d segment(s) left the playlist before they were downloaded; the recording has a gap", lost))
 		}

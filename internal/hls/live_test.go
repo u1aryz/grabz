@@ -104,6 +104,38 @@ func TestRecordWarnsWhenSegmentsFellOutOfTheWindow(t *testing.T) {
 	}
 }
 
+func TestRecordFollowsARestartedMediaSequence(t *testing.T) {
+	base := liveSegServer(t).URL
+	out, _, warns, n, err := recordLoads(t, []*Media{
+		window(base, 100, 102, true),
+		window(base, 0, 2, false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out, seqData(100, 101, 102, 0, 1, 2)) || n != 6 {
+		t.Fatalf("n=%d out=%q, want 100-102 then the restarted 0-2", n, out)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "restarted") {
+		t.Fatalf("warnings = %v, want one about the restart", warns)
+	}
+}
+
+func TestRecordSkipsAPlaylistOneLoadStale(t *testing.T) {
+	base := liveSegServer(t).URL
+	out, _, warns, n, err := recordLoads(t, []*Media{
+		window(base, 5, 5, true),
+		window(base, 4, 4, true), // a cached copy of the load before
+		window(base, 6, 6, false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out, seqData(5, 6)) || n != 2 || len(warns) != 0 {
+		t.Fatalf("n=%d out=%q warnings=%v, want 5 and 6 with no warning", n, out, warns)
+	}
+}
+
 func TestRecordStopsCleanlyWhenContextEnds(t *testing.T) {
 	base := liveSegServer(t).URL
 	ctx, cancel := context.WithCancel(t.Context())
@@ -164,17 +196,17 @@ func TestRecordWritesChangedInitOnce(t *testing.T) {
 
 func TestLiveCursor(t *testing.T) {
 	var c liveCursor
-	fresh, lost := c.fresh([]Segment{{Seq: 10}, {Seq: 11}})
+	fresh, lost, _ := c.fresh([]Segment{{Seq: 10}, {Seq: 11}})
 	if len(fresh) != 2 || lost != 0 {
 		t.Fatalf("first load: %v %d", fresh, lost)
 	}
 	c.advance(10)
 	c.advance(11)
-	fresh, lost = c.fresh([]Segment{{Seq: 11}, {Seq: 12}})
+	fresh, lost, _ = c.fresh([]Segment{{Seq: 11}, {Seq: 12}})
 	if len(fresh) != 1 || fresh[0].Seq != 12 || lost != 0 {
 		t.Fatalf("overlap: %v %d", fresh, lost)
 	}
-	if fresh, lost = c.fresh([]Segment{{Seq: 15}}); len(fresh) != 1 || lost != 3 {
+	if fresh, lost, _ = c.fresh([]Segment{{Seq: 15}}); len(fresh) != 1 || lost != 3 {
 		t.Fatalf("jump: %v %d", fresh, lost)
 	}
 }
