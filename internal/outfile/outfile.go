@@ -75,16 +75,34 @@ func (t *Target) Cleanup() {
 	}
 }
 
-// DefaultStem returns the URL path basename without extension, or grabz-YYYYMMDD-HHMMSS.
+// DefaultStem returns the URL path basename without extension, or grabz-YYYYMMDD-HHMMSS
+// when that is not a file name valid on every OS grabz runs on.
 func DefaultStem(rawURL string, now time.Time) string {
 	if u, err := url.Parse(rawURL); err == nil {
 		base := path.Base(u.Path)
 		stem := strings.TrimSuffix(base, path.Ext(base))
-		if stem != "" && stem != "." && stem != ".." && stem != "/" && !strings.ContainsAny(stem, "\\:") {
+		if stem != "" && stem != "." && stem != ".." && !strings.ContainsFunc(stem, invalidNameRune) && !reservedOnWindows(stem) {
 			return stem
 		}
 	}
 	return "grabz-" + now.Format("20060102-150405")
+}
+
+func invalidNameRune(r rune) bool {
+	return r < 0x20 || r == 0x7f || strings.ContainsRune(`<>:"/\|?*`, r)
+}
+
+// reservedOnWindows reports whether stem names a Windows device, such as NUL or COM1,
+// which Windows reserves whatever extension or trailing spaces follow.
+func reservedOnWindows(stem string) bool {
+	device, _, _ := strings.Cut(strings.ToUpper(stem), ".")
+	device = strings.TrimRight(device, " ")
+	switch device {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	return len(device) == 4 && (strings.HasPrefix(device, "COM") || strings.HasPrefix(device, "LPT")) &&
+		device[3] >= '1' && device[3] <= '9'
 }
 
 var contentTypeExt = map[string]string{

@@ -66,7 +66,7 @@ grabz --duration 1h -o live.ts https://example.com/live.m3u8
 
 動作の要点:
 
-- 出力名: `-o` を省略すると URL パスの拡張子を除いたファイル名になり、取れなければ `grabz-YYYYMMDD-HHMMSS` になります。親ディレクトリは作成します。既存ファイルは `--force` なしではエラー（終了コード 2）です。
+- 出力名: `-o` を省略すると URL パスの拡張子を除いたファイル名になり、取れない場合や、その名前が制御文字や Windows で使えない文字（`<>:"/\|?*`）を含むか Windows の予約名（`CON`、`NUL`、`COM1` など）である場合は `grabz-YYYYMMDD-HHMMSS` になります。親ディレクトリは作成します。既存ファイルは `--force` なしではエラー（終了コード 2）です。
 - 書き込みは `<出力>.part` に行い、成功時に rename します。
 - User-Agent: 既定は `grabz/<バージョン>` です。`--user-agent` で変更できます。
 - ヘッダーの優先順位: `-H` は `--user-agent`（既定値を含む）と `--referer` より優先します（curl と同じ）。ただし `-H` の `Range` は送りません。`Range` は grabz が分割取得などで必要なときだけ付けます。`-H` の `Host` はリクエストの Host として送り、別ホストへのリダイレクト先には送りません（curl と同じ）。
