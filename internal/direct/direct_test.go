@@ -232,8 +232,8 @@ func TestRangedDownloadFailsWhenResourceChanges(t *testing.T) {
 			f := tmpFile(t)
 			_, err = Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 2, ChunkSize: 4000, Track: &counter{}})
 			if tc.wantErr {
-				if err == nil {
-					t.Fatal("want an error for a resource that changed")
+				if !isHTTPError(err) {
+					t.Fatalf("err=%v, want an *httpx.Error for a resource that changed", err)
 				}
 				return
 			}
@@ -251,9 +251,14 @@ func TestRangeIgnoredMidDownloadFails(t *testing.T) {
 	}))
 	defer srv.Close()
 	_, err := Download(context.Background(), client(), srv.URL, Info{Size: 100, Ranged: true}, tmpFile(t), Options{Concurrency: 2, Track: &counter{}})
-	if err == nil {
-		t.Fatal("want error")
+	if !isHTTPError(err) {
+		t.Fatalf("err=%v, want an *httpx.Error", err)
 	}
+}
+
+func isHTTPError(err error) bool {
+	var he *httpx.Error
+	return errors.As(err, &he)
 }
 
 type cancelOnBytes struct {

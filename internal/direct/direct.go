@@ -134,9 +134,9 @@ func fetchRange(ctx context.Context, c *httpx.Client, url string, f *os.File, in
 	return c.Fetch(ctx, url, hdr, func(resp *http.Response) error {
 		if resp.StatusCode != http.StatusPartialContent {
 			if info.Validator != "" {
-				return fmt.Errorf("%s changed during the download (HTTP %d to an If-Range request)", url, resp.StatusCode)
+				return httpx.Retryable(fmt.Errorf("resource changed during the download (HTTP %d to an If-Range request)", resp.StatusCode))
 			}
-			return fmt.Errorf("server ignored range %d-%d (HTTP %d)", start, end, resp.StatusCode)
+			return httpx.Retryable(fmt.Errorf("server ignored range %d-%d (HTTP %d)", start, end, resp.StatusCode))
 		}
 		cr := resp.Header.Get("Content-Range")
 		if first, last, total, ok := httpx.ParseContentRange(cr); !ok || first != start || last != end || total != -1 && total != info.Size {
