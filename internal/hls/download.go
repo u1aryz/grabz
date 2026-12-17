@@ -2,6 +2,7 @@ package hls
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -103,15 +104,18 @@ func (f *fetcher) blob(ctx context.Context, url string, rng *ByteRange, key *Key
 	}
 	var data []byte
 	err := f.c.Fetch(ctx, url, hdr, func(resp *http.Response) error {
-		cr := &countingReader{r: resp.Body, track: f.track}
+		body, err := rangeBody(resp, rng)
+		if err != nil {
+			return err
+		}
+		cr := &countingReader{r: body, track: f.track}
 		b, err := io.ReadAll(cr)
+		if err == nil && rng != nil && int64(len(b)) != rng.Length {
+			err = httpx.Retryable(io.ErrUnexpectedEOF)
+		}
 		if err != nil {
 			f.track.AddBytes(-cr.n)
 			return err
-		}
-		if b, err = sliceRange(b, rng, resp.StatusCode, resp.Header.Get("Content-Range")); err != nil {
-			f.track.AddBytes(-cr.n)
-			return httpx.Retryable(err)
 		}
 		data = b
 		return nil
@@ -133,29 +137,28 @@ func (f *fetcher) blob(ctx context.Context, url string, rng *ByteRange, key *Key
 	return plain, nil
 }
 
-// sliceRange returns the requested bytes of a response body: a 206 body already is the
-// range its Content-Range names, while a 200 means the server ignored Range and sent the
-// whole resource.
-func sliceRange(b []byte, rng *ByteRange, status int, contentRange string) ([]byte, error) {
+// rangeBody returns the part of a response body that holds rng: a 206 body already is the
+// range its Content-Range names, so it reads one byte more to let the caller reject a longer
+// body, while any other status means the server ignored Range and sent the whole resource,
+// so the bytes before the range are skipped.
+func rangeBody(resp *http.Response, rng *ByteRange) (io.Reader, error) {
 	if rng == nil {
-		return b, nil
+		return resp.Body, nil
 	}
-	if status == http.StatusPartialContent {
-		first, last, _, ok := httpx.ParseContentRange(contentRange)
-		if !ok || first != rng.Offset || last != rng.Offset+rng.Length-1 {
-			return nil, fmt.Errorf("server sent Content-Range %q for %s", contentRange, rng.Header())
+	if resp.StatusCode == http.StatusPartialContent {
+		cr := resp.Header.Get("Content-Range")
+		if first, last, _, ok := httpx.ParseContentRange(cr); !ok || first != rng.Offset || last != rng.Offset+rng.Length-1 {
+			return nil, httpx.Retryable(fmt.Errorf("server sent Content-Range %q for %s", cr, rng.Header()))
 		}
+		return io.LimitReader(resp.Body, rng.Length+1), nil
 	}
-	if status == http.StatusOK {
-		if int64(len(b)) < rng.Offset+rng.Length {
-			return nil, io.ErrUnexpectedEOF
+	if _, err := io.CopyN(io.Discard, resp.Body, rng.Offset); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = httpx.Retryable(io.ErrUnexpectedEOF)
 		}
-		b = b[rng.Offset : rng.Offset+rng.Length]
+		return nil, err
 	}
-	if int64(len(b)) != rng.Length {
-		return nil, io.ErrUnexpectedEOF
-	}
-	return b, nil
+	return io.LimitReader(resp.Body, rng.Length), nil
 }
 
 type countingReader struct {

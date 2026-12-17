@@ -252,19 +252,48 @@ func TestDownloadByteRangeRetriedAfterMismatchedContentRange(t *testing.T) {
 	}
 }
 
-func TestSliceRangeHandlesServersIgnoringRange(t *testing.T) {
-	full := []byte("0123456789")
-	got, err := sliceRange(full, &ByteRange{2, 3}, http.StatusOK, "")
-	if err != nil || string(got) != "234" {
-		t.Errorf("200: %q %v", got, err)
+func TestDownloadByteRangeFromServerIgnoringRange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("0123456789"))
+	}))
+	defer srv.Close()
+	m := &Media{Segments: []Segment{
+		{URL: srv.URL + "/f", Range: &ByteRange{2, 3}},
+		{URL: srv.URL + "/f", Range: &ByteRange{7, 3}},
+	}}
+	var out bytes.Buffer
+	tr := &countTrack{}
+	if err := Download(t.Context(), testClient(), m, &out, DownloadOptions{Limiter: NewLimiter(2), Track: tr}); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := sliceRange(full[:4], &ByteRange{2, 3}, http.StatusOK, ""); err == nil {
-		t.Error("short 200 must fail")
+	if out.String() != "234789" || tr.bytes.Load() != 6 {
+		t.Fatalf("out=%q, reported %d bytes, want 6", out.String(), tr.bytes.Load())
 	}
-	if got, err := sliceRange([]byte("234"), &ByteRange{2, 3}, http.StatusPartialContent, "bytes 2-4/10"); err != nil || string(got) != "234" {
-		t.Errorf("206: %q %v", got, err)
-	}
-	if _, err := sliceRange([]byte("23"), &ByteRange{2, 3}, http.StatusPartialContent, "bytes 2-4/10"); err == nil {
-		t.Error("short 206 must fail")
+}
+
+func TestDownloadByteRangeWrongLengthBodyFails(t *testing.T) {
+	for name, h := range map[string]http.HandlerFunc{
+		"200 short": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("0123")) },
+		"206 short": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Range", "bytes 2-4/10")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("23"))
+		},
+		"206 long": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Range", "bytes 2-4/10")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("2345"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			m := &Media{Segments: []Segment{{URL: srv.URL + "/f", Range: &ByteRange{2, 3}}}}
+			err := Download(t.Context(), testClient(), m, &bytes.Buffer{}, DownloadOptions{Limiter: NewLimiter(1), Track: &countTrack{}})
+			var he *httpx.Error
+			if !errors.As(err, &he) {
+				t.Fatalf("err=%v, want an *httpx.Error", err)
+			}
+		})
 	}
 }
