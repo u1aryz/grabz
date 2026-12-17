@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -416,4 +418,43 @@ func TestHLSRealFFmpegOutputPassesFFprobe(t *testing.T) {
 	if err != nil || !strings.Contains(string(probe), "mpeg2video") || !strings.Contains(string(probe), "mp2") {
 		t.Fatalf("ffprobe: %v: %s", err, probe)
 	}
+}
+
+func TestHLSSIGINTRemovesPartAndExits130(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGINT delivery is not supported on Windows")
+	}
+	t.Parallel()
+	segment := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/index.m3u8" {
+			_, _ = w.Write([]byte(mediaPlaylist(2, "seg", ".ts", "")))
+			return
+		}
+		select {
+		case segment <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	outDir := t.TempDir()
+	out := filepath.Join(outDir, "v.ts")
+	cmd, wait := startGrabz(t, "-o", out, srv.URL+"/index.m3u8")
+	select {
+	case <-segment:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("download never started")
+	}
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if res := wait(); res.code != 130 {
+		t.Fatalf("code=%d, want 130; stderr=%s", res.code, res.stderr)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Error("output exists")
+	}
+	noLeftovers(t, outDir)
 }

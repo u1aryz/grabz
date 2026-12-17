@@ -54,6 +54,9 @@ func (s *session) fetchTracks(ctx context.Context, tracks []*hlsTrack, live bool
 		lost = err
 		s.rep.Warn(fmt.Sprintf("the live recording stopped early (%v); saving the %d segment(s) recorded so far", err, tracks[0].written))
 	} else if live && tracks[0].written == 0 {
+		if err := ctx.Err(); errors.Is(err, context.Canceled) {
+			return nil, err
+		}
 		return nil, errNoLiveSegments
 	}
 	for _, t := range tracks {

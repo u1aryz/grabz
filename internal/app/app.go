@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -35,7 +36,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	defer rep.Close()
 
 	err := run(ctx, opts, rep, stdout)
-	if err != nil && ctx.Err() != nil {
+	if errors.Is(err, context.Canceled) {
 		err = ErrInterrupted
 	}
 	if err != nil {

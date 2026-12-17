@@ -450,8 +450,8 @@ func TestRemuxFailureKeepsInterruptedUnknownSizeDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := wait()
-	if res.code == 0 {
-		t.Fatalf("code=0 after a failed remux; stderr=%s", res.stderr)
+	if res.code != 5 {
+		t.Fatalf("code=%d, want 5; stderr=%s", res.code, res.stderr)
 	}
 	if got := keptPart(t, res, out, out+".part"); len(got) == 0 || !bytes.HasPrefix(data, got) {
 		t.Fatalf("kept %d bytes, want a non-empty prefix of the stream", len(got))
