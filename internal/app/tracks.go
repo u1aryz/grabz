@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/u1aryz/grabz/internal/httpx"
-
 	"golang.org/x/sync/errgroup"
 
 	"github.com/u1aryz/grabz/internal/hls"
@@ -19,9 +17,9 @@ var errNoLiveSegments = errors.New("the live stream ended before any segment was
 // limiter so the requests in flight stay within -j. A live recording ends on ENDLIST,
 // --duration or SIGINT, and any of these is success.
 //
-// When a live fetch fails with an HTTP error after at least one segment was recorded,
-// the recording is kept: fetchTracks warns and returns the error as lost, with a nil err,
-// so the caller can finalize the output and then report lost.
+// When a live fetch fails after at least one segment was recorded, the recording is
+// kept: fetchTracks warns and returns the error as lost, with a nil err, so the caller
+// can finalize the output and then report lost.
 func (s *session) fetchTracks(ctx context.Context, tracks []*hlsTrack, live bool) (lost, err error) {
 	size := s.opts.Concurrency
 	if live {
@@ -48,7 +46,7 @@ func (s *session) fetchTracks(ctx context.Context, tracks []*hlsTrack, live bool
 		g.Go(func() error { return s.fetchTrack(gctx, t, limiter, live) })
 	}
 	if err := g.Wait(); err != nil {
-		if !live || tracks[0].written == 0 || !isType[*httpx.Error](err) {
+		if !live || tracks[0].written == 0 {
 			return nil, err
 		}
 		lost = err

@@ -328,6 +328,53 @@ func TestLiveKeepsRecordingWhenPlaylistFailsMidStream(t *testing.T) {
 	}
 }
 
+func TestLiveKeepsRecordingWhenPlaylistTurnsUnusable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, playlist, code string
+		exit                 int
+	}{
+		{"not a playlist", "<html>maintenance</html>", "internal", 1},
+		{"SAMPLE-AES", "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:4\n" +
+			"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\n#EXTINF:1,\nseg4.ts\n", "unsupported", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			segs := fakeSegments(6)
+			live := newLiveServer(t, segs, growing(6, 2, false))
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/live.m3u8" && live.polls.Load() >= 3 {
+					_, _ = w.Write([]byte(tc.playlist))
+					return
+				}
+				live.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer front.Close()
+			outDir := t.TempDir()
+			out := filepath.Join(outDir, "live.ts")
+			res := grabz(t, "--progress", "json", "-o", out, front.URL+"/live.m3u8")
+			if res.code != tc.exit {
+				t.Fatalf("code=%d, want %d; stderr=%s", res.code, tc.exit, res.stderr)
+			}
+			if want := concat(segs[:4]); !bytes.Equal(readFile(t, out), want) {
+				t.Fatalf("output is not the 4 segments recorded before the failure")
+			}
+			noLeftovers(t, outDir)
+			evs := parseEvents(t, res.stdout)
+			var warned bool
+			for _, w := range eventsOfType(evs, "warning") {
+				warned = warned || strings.Contains(w["message"].(string), "stopped early")
+			}
+			if !warned || len(eventsOfType(evs, "done")) != 1 {
+				t.Fatalf("want a stopped-early warning and one done: %v", evs)
+			}
+			if e := eventsOfType(evs, "error"); len(e) != 1 || e[0]["code"] != tc.code {
+				t.Errorf("error events: %v, want code %q", e, tc.code)
+			}
+		})
+	}
+}
+
 func TestLiveFailureWithNothingRecordedIsPlainError(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
