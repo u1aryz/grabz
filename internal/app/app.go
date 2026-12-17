@@ -139,15 +139,15 @@ func (s *session) downloadDirect(ctx context.Context, info direct.Info) error {
 	if err != nil {
 		return err
 	}
-	if ctx.Err() != nil {
+	saving := ctx.Err() != nil
+	if saving {
 		if n == 0 {
 			return ctx.Err()
 		}
 		rep.Warn(fmt.Sprintf("interrupted; saving the %d bytes downloaded so far", n))
-		ctx = context.WithoutCancel(ctx)
 	}
 	track.Finish()
-	return s.commit(ctx, final, []*outfile.Target{target})
+	return s.commit(ctx, final, []*outfile.Target{target}, saving)
 }
 
 // finalPath returns the user's -o path, or the default name. With --remux the container
@@ -166,7 +166,13 @@ func (s *session) finalPath(ext string) string {
 
 // commit turns the downloaded raw files into the outputs: with --remux it merges them
 // into final, otherwise it renames each into place. It then reports completion.
-func (s *session) commit(ctx context.Context, final string, raws []*outfile.Target) error {
+//
+// A recording (a live stream, or an unknown-size download saved on SIGINT) cannot be
+// fetched again: SIGINT does not stop its remux, and a failed remux keeps its raw files.
+func (s *session) commit(ctx context.Context, final string, raws []*outfile.Target, recording bool) error {
+	if recording {
+		ctx = context.WithoutCancel(ctx)
+	}
 	outputs := make([]string, 0, len(raws))
 	if s.opts.Remux {
 		parts := make([]string, len(raws))
@@ -175,6 +181,12 @@ func (s *session) commit(ctx context.Context, final string, raws []*outfile.Targ
 		}
 		s.rep.RemuxStart()
 		if err := remux.Run(ctx, s.ffmpeg, parts, final); err != nil {
+			if recording {
+				for _, t := range raws {
+					t.Keep()
+				}
+				s.rep.Warn("remux failed; keeping the raw recording as " + strings.Join(parts, " and "))
+			}
 			return err
 		}
 		s.rep.RemuxDone()

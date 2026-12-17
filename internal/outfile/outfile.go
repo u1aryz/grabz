@@ -23,6 +23,7 @@ func (e *ExistsError) Error() string {
 type Target struct {
 	Final string
 	Part  string
+	kept  bool
 }
 
 // Check returns an *ExistsError when final exists and force is false.
@@ -60,8 +61,15 @@ func (t *Target) Create() (*os.File, error) {
 // Commit renames the temp file over the final path.
 func (t *Target) Commit() error { return os.Rename(t.Part, t.Final) }
 
-// Cleanup removes the temp file. It is safe to call after Commit.
-func (t *Target) Cleanup() { _ = os.Remove(t.Part) }
+// Keep makes Cleanup leave the temp file in place.
+func (t *Target) Keep() { t.kept = true }
+
+// Cleanup removes the temp file unless Keep was called. It is safe to call after Commit.
+func (t *Target) Cleanup() {
+	if !t.kept {
+		_ = os.Remove(t.Part)
+	}
+}
 
 // DefaultStem returns the URL path basename without extension, or grabz-YYYYMMDD-HHMMSS.
 func DefaultStem(rawURL string, now time.Time) string {

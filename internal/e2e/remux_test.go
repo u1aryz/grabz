@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -215,7 +217,9 @@ func TestRemuxMissingFFmpegFailsBeforeDownloading(t *testing.T) {
 	noLeftovers(t, outDir)
 }
 
-func TestRemuxFailureShowsFFmpegStderr(t *testing.T) {
+// failingFFmpeg returns a fake ffmpeg that prints "Invalid data found" and fails.
+func failingFFmpeg(t *testing.T) string {
+	t.Helper()
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skip("no /bin/sh")
 	}
@@ -223,6 +227,11 @@ func TestRemuxFailureShowsFFmpegStderr(t *testing.T) {
 	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho 'Invalid data found' >&2\nexit 1\n"), 0o755); err != nil { //nolint:gosec // test fixture must be executable
 		t.Fatal(err)
 	}
+	return fake
+}
+
+func TestRemuxFailureShowsFFmpegStderr(t *testing.T) {
+	fake := failingFFmpeg(t)
 	files, _ := segs("seg", ".ts", 2)
 	files["/index.m3u8"] = mediaPlaylist(2, "seg", ".ts", "")
 	srv := newHLSServer(t, 0, files)
@@ -391,5 +400,60 @@ func TestSeparateAudioRemuxMergesStreams(t *testing.T) {
 	final := progress[len(progress)-1]
 	if done := eventsOfType(evs, "done")[0]; final["downloaded_bytes"] != done["bytes"] || final["completed_segments"] != eventsOfType(evs, "start")[0]["total_segments"] {
 		t.Errorf("final progress %v does not match done %v", final, done)
+	}
+}
+
+// keptPart checks that a failed remux of a recording leaves the raw recording at part,
+// named in a warning, without creating the output.
+func keptPart(t *testing.T, res result, out, part string) []byte {
+	t.Helper()
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Error("output exists after a failed remux")
+	}
+	var named bool
+	for _, w := range eventsOfType(parseEvents(t, res.stdout), "warning") {
+		named = named || strings.Contains(w["message"].(string), part)
+	}
+	if !named {
+		t.Errorf("no warning names %s: %s", part, res.stdout)
+	}
+	return readFile(t, part)
+}
+
+func TestRemuxFailureKeepsLiveRecording(t *testing.T) {
+	fake := failingFFmpeg(t)
+	t.Parallel()
+	segs := fakeSegments(4)
+	srv := newLiveServer(t, segs, growing(4, 2, true))
+	out := filepath.Join(t.TempDir(), "live.mp4")
+	res := grabz(t, "--remux", "--ffmpeg", fake, "--progress", "json", "-o", out, srv.URL+"/live.m3u8")
+	if res.code != 5 {
+		t.Fatalf("code=%d, want 5; stderr=%s", res.code, res.stderr)
+	}
+	if got := keptPart(t, res, out, out+".part"); !bytes.Equal(got, concat(segs)) {
+		t.Fatalf("kept %d bytes, want the whole recording", len(got))
+	}
+}
+
+func TestRemuxFailureKeepsInterruptedUnknownSizeDownload(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGINT delivery is not supported on Windows")
+	}
+	fake := failingFFmpeg(t)
+	t.Parallel()
+	data := randomData(2 << 20)
+	srv := endlessServer(t, "video/mp2t", data)
+	out := filepath.Join(t.TempDir(), "v.mp4")
+	cmd, wait := startGrabz(t, "--remux", "--ffmpeg", fake, "--progress", "json", "-o", out, srv.URL+"/v.ts")
+	waitFor(t, "part file to grow", func() bool { return fileSize(out+".part") > 0 })
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	res := wait()
+	if res.code == 0 {
+		t.Fatalf("code=0 after a failed remux; stderr=%s", res.stderr)
+	}
+	if got := keptPart(t, res, out, out+".part"); len(got) == 0 || !bytes.HasPrefix(data, got) {
+		t.Fatalf("kept %d bytes, want a non-empty prefix of the stream", len(got))
 	}
 }

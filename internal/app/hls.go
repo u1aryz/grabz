@@ -86,11 +86,7 @@ func (s *session) downloadHLS(ctx context.Context) error {
 	for i, t := range tracks {
 		raws[i] = t.target
 	}
-	// A live recording ends on SIGINT, which must not stop the finishing remux.
-	if live {
-		ctx = context.WithoutCancel(ctx)
-	}
-	if err := s.commit(ctx, final, raws); err != nil {
+	if err := s.commit(ctx, final, raws, live); err != nil {
 		return err
 	}
 	return lost
