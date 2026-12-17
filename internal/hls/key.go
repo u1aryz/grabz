@@ -1,6 +1,7 @@
 package hls
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -25,7 +26,7 @@ func decrypt(data, key []byte, iv [16]byte) ([]byte, error) {
 	out := make([]byte, len(data))
 	cipher.NewCBCDecrypter(block, iv[:]).CryptBlocks(out, data)
 	pad := int(out[len(out)-1])
-	if pad == 0 || pad > aes.BlockSize || pad > len(out) {
+	if pad == 0 || pad > aes.BlockSize || !bytes.Equal(out[len(out)-pad:], bytes.Repeat(out[len(out)-1:], pad)) {
 		return nil, errors.New("invalid PKCS#7 padding (wrong key?)")
 	}
 	return out[:len(out)-pad], nil

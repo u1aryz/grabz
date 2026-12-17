@@ -158,6 +158,12 @@ func TestDecryptRoundTripAndErrors(t *testing.T) {
 	if _, err := decrypt(encrypt(t, plain, key, iv), bytes.Repeat([]byte{8}, 16), iv); err == nil {
 		t.Error("wrong key must fail on padding")
 	}
+	block, _ := aes.NewCipher(key)
+	badPad := append([]byte("0123456789abc"), 1, 2, 3)
+	cipher.NewCBCEncrypter(block, iv[:]).CryptBlocks(badPad, badPad)
+	if _, err := decrypt(badPad, key, iv); err == nil {
+		t.Error("padding bytes that differ from the pad length must fail")
+	}
 }
 
 func TestDownloadDecryptsDerivedIVAndFetchesKeyOnce(t *testing.T) {
