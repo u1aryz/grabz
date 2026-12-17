@@ -68,6 +68,21 @@ func TestHeaderPrecedence(t *testing.T) {
 	}
 }
 
+func TestHeaderRangeNeverSent(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}))
+	defer srv.Close()
+	c := New(Config{Headers: http.Header{"Range": {"bytes=5-9"}}, Timeout: time.Second})
+	if _, err := c.Get(context.Background(), srv.URL, nil); err != nil {
+		t.Fatal(err)
+	}
+	if vs := got.Values("Range"); len(vs) != 0 {
+		t.Errorf("Range = %q, want none", vs)
+	}
+}
+
 func TestRetryStatusThenSuccess(t *testing.T) {
 	for _, status := range []int{404, 429, 500, 503} {
 		var n atomic.Int32
