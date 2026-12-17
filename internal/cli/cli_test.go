@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -61,6 +62,22 @@ func TestUsageErrorIsJSONWhenRequested(t *testing.T) {
 	code, out, _ := run("--progress", "json", "-j", "0", "http://h/v.mp4")
 	if code != 2 || !strings.Contains(out, `"type":"error"`) || !strings.Contains(out, `"code":"usage"`) {
 		t.Fatalf("code=%d stdout=%q", code, out)
+	}
+}
+
+func TestFlagErrorIsJSONWhenRequested(t *testing.T) {
+	const u = "http://h/v.mp4"
+	for name, args := range map[string][]string{
+		"unknown flag after":  {"--progress", "json", "--insecure", u},
+		"unknown flag before": {"--insecure", "--progress=json", u},
+		"bad -j text":         {"--progress", "json", "-j", "x", u},
+		"missing value":       {"--progress", "json", "-j"},
+	} {
+		code, out, _ := run(args...)
+		var ev map[string]any
+		if code != 2 || strings.Count(out, "\n") != 1 || json.Unmarshal([]byte(out), &ev) != nil || ev["type"] != "error" || ev["code"] != "usage" {
+			t.Errorf("%s: code=%d stdout=%q", name, code, out)
+		}
 	}
 }
 

@@ -57,8 +57,15 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 			return nil
 		},
 	}
+	jsonMode := progressIsJSON(args[1:])
+	if jsonMode {
+		cmd.OnUsageError = func(_ context.Context, _ *ucli.Command, err error, _ bool) error { return err }
+	}
 	if err := cmd.Run(ctx, args); err != nil {
 		runErr = app.Usagef("%v", err)
+		if jsonMode {
+			progress.New(progress.ModeJSON, stdout, stderr).Fail("usage", runErr.Error())
+		}
 	}
 	if runErr == nil {
 		return app.ExitOK
@@ -66,6 +73,25 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 	code, _ := app.Classify(runErr)
 	_, _ = fmt.Fprintf(stderr, "grabz: %v\n", runErr)
 	return code
+}
+
+// progressIsJSON reports whether args ask for --progress json. It reads the raw arguments
+// because a flag that fails to parse stops urfave/cli before it reaches the later flags.
+func progressIsJSON(args []string) bool {
+	var value string
+	for i := 0; i < len(args) && args[i] != "--"; i++ {
+		name, v, inline := strings.Cut(args[i], "=")
+		if name != "--progress" && name != "-progress" {
+			continue
+		}
+		if !inline && i+1 < len(args) {
+			i++
+			v = args[i]
+		}
+		value = v
+	}
+	mode, err := progress.ParseMode(value)
+	return err == nil && mode == progress.ModeJSON
 }
 
 func flags(version string) []ucli.Flag {
