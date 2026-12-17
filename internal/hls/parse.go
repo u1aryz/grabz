@@ -158,6 +158,7 @@ func convertMedia(p *m3u8.MediaPlaylist, base *url.URL) (*Media, error) {
 			initDirty = false
 		}
 		if s.Gap {
+			m.Gaps = append(m.Gaps, s.SeqId)
 			continue
 		}
 		u, err := resolve(base, s.URI)

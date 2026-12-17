@@ -99,8 +99,11 @@ type Segment struct {
 
 // Media is a media playlist.
 type Media struct {
-	URL            string
-	Segments       []Segment
+	URL      string
+	Segments []Segment
+	// Gaps are the sequence numbers, in ascending order, of the EXT-X-GAP segments dropped
+	// from Segments.
+	Gaps           []uint64
 	TargetDuration time.Duration
 	// Live is true when the playlist has no EXT-X-ENDLIST.
 	Live      bool

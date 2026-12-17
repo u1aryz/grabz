@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/u1aryz/grabz/internal/httpx"
@@ -32,22 +33,30 @@ type LiveOptions struct {
 type liveCursor struct {
 	next    uint64
 	started bool
+	// gaps are the GAP sequence numbers of the current load, which the cursor steps over.
+	gaps []uint64
 }
 
 // fresh returns the segments of one playlist load that were not downloaded yet, and how
-// many sequence numbers fell out of the playlist window before they could be. A window
-// that ends further behind the cursor than it is long is not a stale copy of an earlier
-// load but a restarted media sequence: fresh then starts over from the window, as on the
-// first load, and reports restarted.
-func (c *liveCursor) fresh(segs []Segment) (fresh []Segment, lost uint64, restarted bool) {
+// many sequence numbers fell out of the playlist window before they could be. The window
+// spans the load's segments and its GAPs. A window that ends further behind the cursor
+// than it is long is not a stale copy of an earlier load but a restarted media sequence:
+// fresh then starts over from the window, as on the first load, and reports restarted.
+func (c *liveCursor) fresh(segs []Segment, gaps []uint64) (fresh []Segment, lost uint64, restarted bool) {
+	c.gaps = gaps
+	c.skipGaps()
 	if len(segs) == 0 {
 		return nil, 0, false
 	}
-	if c.started && segs[len(segs)-1].Seq+uint64(len(segs))+1 < c.next {
+	first, last := segs[0].Seq, segs[len(segs)-1].Seq
+	if len(gaps) > 0 {
+		first, last = min(first, gaps[0]), max(last, gaps[len(gaps)-1])
+	}
+	if c.started && last+(last-first+1)+1 < c.next {
 		c.started, restarted = false, true
 	}
-	if c.started && segs[0].Seq > c.next {
-		lost = segs[0].Seq - c.next
+	if c.started && first > c.next {
+		lost = first - c.next
 	}
 	for _, s := range segs {
 		if !c.started || s.Seq >= c.next {
@@ -58,7 +67,16 @@ func (c *liveCursor) fresh(segs []Segment) (fresh []Segment, lost uint64, restar
 }
 
 // advance records that the segment with sequence number seq is written.
-func (c *liveCursor) advance(seq uint64) { c.next, c.started = seq+1, true }
+func (c *liveCursor) advance(seq uint64) {
+	c.next, c.started = seq+1, true
+	c.skipGaps()
+}
+
+func (c *liveCursor) skipGaps() {
+	for c.started && slices.Contains(c.gaps, c.next) {
+		c.next++
+	}
+}
 
 // pollInterval is the target duration, halved when the last load had nothing new.
 func pollInterval(target time.Duration, gotNew bool) time.Duration {
@@ -95,7 +113,7 @@ func Record(ctx context.Context, c *httpx.Client, m *Media, w io.Writer, opt Liv
 	var prevInit *Init
 	written := 0
 	for {
-		fresh, lost, restarted := cur.fresh(m.Segments)
+		fresh, lost, restarted := cur.fresh(m.Segments, m.Gaps)
 		if restarted && opt.Warn != nil {
 			opt.Warn(fmt.Sprintf("the media sequence restarted at %d; recording the new playlist window from its start", m.Segments[0].Seq))
 		}

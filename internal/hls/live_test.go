@@ -196,17 +196,17 @@ func TestRecordWritesChangedInitOnce(t *testing.T) {
 
 func TestLiveCursor(t *testing.T) {
 	var c liveCursor
-	fresh, lost, _ := c.fresh([]Segment{{Seq: 10}, {Seq: 11}})
+	fresh, lost, _ := c.fresh([]Segment{{Seq: 10}, {Seq: 11}}, nil)
 	if len(fresh) != 2 || lost != 0 {
 		t.Fatalf("first load: %v %d", fresh, lost)
 	}
 	c.advance(10)
 	c.advance(11)
-	fresh, lost, _ = c.fresh([]Segment{{Seq: 11}, {Seq: 12}})
+	fresh, lost, _ = c.fresh([]Segment{{Seq: 11}, {Seq: 12}}, nil)
 	if len(fresh) != 1 || fresh[0].Seq != 12 || lost != 0 {
 		t.Fatalf("overlap: %v %d", fresh, lost)
 	}
-	if fresh, lost, _ = c.fresh([]Segment{{Seq: 15}}); len(fresh) != 1 || lost != 3 {
+	if fresh, lost, _ = c.fresh([]Segment{{Seq: 15}}, nil); len(fresh) != 1 || lost != 3 {
 		t.Fatalf("jump: %v %d", fresh, lost)
 	}
 }
@@ -217,5 +217,74 @@ func TestPollInterval(t *testing.T) {
 	}
 	if pollInterval(0, true) != defaultTargetDuration {
 		t.Error("default target")
+	}
+}
+
+// gapPlaylist parses a live playlist starting at sequence first; a "-" entry is an
+// EXT-X-GAP segment.
+func gapPlaylist(t *testing.T, base string, first int, entries string, ended bool) *Media {
+	t.Helper()
+	var b strings.Builder
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:%d\n", first)
+	for i, e := range strings.Fields(entries) {
+		if e == "-" {
+			b.WriteString("#EXT-X-GAP\n")
+		}
+		fmt.Fprintf(&b, "#EXTINF:6,\ns%d.ts\n", first+i)
+	}
+	if ended {
+		b.WriteString("#EXT-X-ENDLIST\n")
+	}
+	p, err := Parse([]byte(b.String()), base+"/live.m3u8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.Media
+}
+
+func TestRecordDoesNotCountGapSegmentsAsLost(t *testing.T) {
+	base := liveSegServer(t).URL
+	out, _, warns, n, err := recordLoads(t, []*Media{
+		gapPlaylist(t, base, 0, "s -", false), // gap at the end of the window
+		gapPlaylist(t, base, 2, "- s", false), // gap at the start of the window
+		gapPlaylist(t, base, 4, "s", true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out, seqData(0, 3, 4)) || n != 3 || len(warns) != 0 {
+		t.Fatalf("n=%d out=%q warnings=%v, want 0, 3 and 4 with no warning", n, out, warns)
+	}
+}
+
+func TestRecordDoesNotTakeTrailingGapsForARestart(t *testing.T) {
+	base := liveSegServer(t).URL
+	out, _, warns, n, err := recordLoads(t, []*Media{
+		gapPlaylist(t, base, 4, "s -", false),
+		gapPlaylist(t, base, 4, "s - -", false),
+		gapPlaylist(t, base, 4, "s - - -", true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out, seqData(4)) || n != 1 || len(warns) != 0 {
+		t.Fatalf("n=%d out=%q warnings=%v, want 4 once with no warning", n, out, warns)
+	}
+}
+
+func TestRecordCountsOnlyRealSegmentsAsLost(t *testing.T) {
+	base := liveSegServer(t).URL
+	out, _, warns, n, err := recordLoads(t, []*Media{
+		gapPlaylist(t, base, 0, "s s", false),
+		gapPlaylist(t, base, 3, "- s", true), // 2 left the window, 3 is a gap
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out, seqData(0, 1, 4)) || n != 3 {
+		t.Fatalf("n=%d out=%q, want 0, 1 and 4", n, out)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "1 segment") {
+		t.Fatalf("warnings = %v, want one about 1 segment", warns)
 	}
 }
