@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -220,6 +221,34 @@ func (b *stallBody) Close() error { return b.rc.Close() }
 func backoff(base time.Duration, attempt int) time.Duration {
 	d := min(base<<min(attempt, 20), maxBackoff)
 	return d/2 + rand.N(d/2+1) //nolint:gosec // jitter needs no cryptographic randomness
+}
+
+// ParseContentRange parses a Content-Range of the form "bytes first-last/complete".
+// complete is -1 when the server sends "*". The unit is case-insensitive (RFC 9110).
+func ParseContentRange(v string) (first, last, complete int64, ok bool) {
+	unit, spec, ok := strings.Cut(v, " ")
+	if !ok || !strings.EqualFold(unit, "bytes") {
+		return 0, 0, 0, false
+	}
+	rng, size, ok := strings.Cut(spec, "/")
+	if !ok {
+		return 0, 0, 0, false
+	}
+	a, b, ok := strings.Cut(rng, "-")
+	if !ok {
+		return 0, 0, 0, false
+	}
+	first, err1 := strconv.ParseInt(a, 10, 64)
+	last, err2 := strconv.ParseInt(b, 10, 64)
+	complete = -1
+	var err3 error
+	if size != "*" {
+		complete, err3 = strconv.ParseInt(size, 10, 64)
+	}
+	if errors.Join(err1, err2, err3) != nil || first < 0 || last < first || complete != -1 && complete <= last {
+		return 0, 0, 0, false
+	}
+	return first, last, complete, true
 }
 
 func parseRetryAfter(v string) time.Duration {

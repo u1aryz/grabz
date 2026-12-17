@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strconv"
-	"strings"
 
 	"golang.org/x/sync/errgroup"
 
@@ -39,7 +37,7 @@ func Probe(ctx context.Context, c *httpx.Client, url string) (Info, error) {
 	err := c.Fetch(ctx, url, http.Header{"Range": {"bytes=0-0"}}, func(resp *http.Response) error {
 		info.ContentType = resp.Header.Get("Content-Type")
 		if resp.StatusCode == http.StatusPartialContent {
-			if total, ok := parseContentRangeTotal(resp.Header.Get("Content-Range")); ok {
+			if _, _, total, ok := httpx.ParseContentRange(resp.Header.Get("Content-Range")); ok && total > 0 {
 				info.Size, info.Ranged = total, true
 			}
 		} else {
@@ -53,16 +51,6 @@ func Probe(ctx context.Context, c *httpx.Client, url string) (Info, error) {
 		info.Size = progress.Unknown
 	}
 	return info, err
-}
-
-// parseContentRangeTotal extracts the total from "bytes 0-0/12345".
-func parseContentRangeTotal(v string) (int64, bool) {
-	_, total, ok := strings.Cut(v, "/")
-	if !ok || !strings.HasPrefix(v, "bytes ") {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(total, 10, 64)
-	return n, err == nil && n > 0
 }
 
 // Options configures Download.
@@ -125,17 +113,21 @@ func downloadRanged(ctx context.Context, c *httpx.Client, url string, f *os.File
 	g.SetLimit(workers)
 	for start := int64(0); start < size; start += chunk {
 		end := min(start+chunk, size) - 1
-		g.Go(func() error { return fetchRange(ctx, c, url, f, start, end, track) })
+		g.Go(func() error { return fetchRange(ctx, c, url, f, start, end, size, track) })
 	}
 	return g.Wait()
 }
 
-func fetchRange(ctx context.Context, c *httpx.Client, url string, f *os.File, start, end int64, track progress.Track) error {
+func fetchRange(ctx context.Context, c *httpx.Client, url string, f *os.File, start, end, size int64, track progress.Track) error {
 	hdr := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", start, end)}}
 	want := end - start + 1
 	return c.Fetch(ctx, url, hdr, func(resp *http.Response) error {
 		if resp.StatusCode != http.StatusPartialContent {
 			return fmt.Errorf("server ignored range %d-%d (HTTP %d)", start, end, resp.StatusCode)
+		}
+		cr := resp.Header.Get("Content-Range")
+		if first, last, total, ok := httpx.ParseContentRange(cr); !ok || first != start || last != end || total != -1 && total != size {
+			return httpx.Retryable(fmt.Errorf("server sent Content-Range %q for range %d-%d/%d", cr, start, end, size))
 		}
 		w := &countingWriter{w: io.NewOffsetWriter(f, start), track: track}
 		_, err := io.Copy(w, io.LimitReader(resp.Body, want))

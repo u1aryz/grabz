@@ -221,19 +221,50 @@ func TestDownloadByteRangeAndInitOnce(t *testing.T) {
 	}
 }
 
+func TestDownloadByteRangeRetriedAfterMismatchedContentRange(t *testing.T) {
+	file := []byte("0123456789")
+	for name, cr := range map[string]string{"other range": "bytes 0-2/10", "missing": ""} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					if cr != "" {
+						w.Header().Set("Content-Range", cr)
+					}
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write([]byte("xxx"))
+					return
+				}
+				http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(file))
+			}))
+			defer srv.Close()
+			m := &Media{Segments: []Segment{{URL: srv.URL + "/f", Range: &ByteRange{2, 3}}}}
+			c := httpx.New(httpx.Config{Retries: 1, Timeout: 5 * time.Second, Backoff: time.Millisecond})
+			var out bytes.Buffer
+			tr := &countTrack{}
+			if err := Download(t.Context(), c, m, &out, DownloadOptions{Limiter: NewLimiter(1), Track: tr}); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != "234" || tr.bytes.Load() != 3 || calls.Load() != 2 {
+				t.Fatalf("out=%q bytes=%d calls=%d", out.String(), tr.bytes.Load(), calls.Load())
+			}
+		})
+	}
+}
+
 func TestSliceRangeHandlesServersIgnoringRange(t *testing.T) {
 	full := []byte("0123456789")
-	got, err := sliceRange(full, &ByteRange{2, 3}, http.StatusOK)
+	got, err := sliceRange(full, &ByteRange{2, 3}, http.StatusOK, "")
 	if err != nil || string(got) != "234" {
 		t.Errorf("200: %q %v", got, err)
 	}
-	if _, err := sliceRange(full[:4], &ByteRange{2, 3}, http.StatusOK); err == nil {
+	if _, err := sliceRange(full[:4], &ByteRange{2, 3}, http.StatusOK, ""); err == nil {
 		t.Error("short 200 must fail")
 	}
-	if got, err := sliceRange([]byte("234"), &ByteRange{2, 3}, http.StatusPartialContent); err != nil || string(got) != "234" {
+	if got, err := sliceRange([]byte("234"), &ByteRange{2, 3}, http.StatusPartialContent, "bytes 2-4/10"); err != nil || string(got) != "234" {
 		t.Errorf("206: %q %v", got, err)
 	}
-	if _, err := sliceRange([]byte("23"), &ByteRange{2, 3}, http.StatusPartialContent); err == nil {
+	if _, err := sliceRange([]byte("23"), &ByteRange{2, 3}, http.StatusPartialContent, "bytes 2-4/10"); err == nil {
 		t.Error("short 206 must fail")
 	}
 }

@@ -158,6 +158,40 @@ func TestChunkRetriedAfterTruncatedBody(t *testing.T) {
 	}
 }
 
+func TestChunkRetriedAfterMismatchedContentRange(t *testing.T) {
+	data := testData(10000)
+	for name, cr := range map[string]string{
+		"other range": "bytes 0-4999/10000",
+		"other total": "bytes 5000-9999/20000",
+		"missing":     "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") == "bytes=5000-9999" && calls.Add(1) == 1 {
+					if cr != "" {
+						w.Header().Set("Content-Range", cr)
+					}
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write(bytes.Repeat([]byte{'x'}, 5000))
+					return
+				}
+				http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+			}))
+			defer srv.Close()
+			f, c := tmpFile(t), &counter{}
+			info := Info{Size: 10000, Ranged: true}
+			if _, err := Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 2, ChunkSize: 5000, Track: c}); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := os.ReadFile(f.Name())
+			if !bytes.Equal(got, data) || c.n.Load() != 10000 || calls.Load() != 2 {
+				t.Fatalf("file matches=%v reported=%d calls=%d", bytes.Equal(got, data), c.n.Load(), calls.Load())
+			}
+		})
+	}
+}
+
 func TestRangeIgnoredMidDownloadFails(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(testData(100))

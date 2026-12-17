@@ -109,7 +109,7 @@ func (f *fetcher) blob(ctx context.Context, url string, rng *ByteRange, key *Key
 			f.track.AddBytes(-cr.n)
 			return err
 		}
-		if b, err = sliceRange(b, rng, resp.StatusCode); err != nil {
+		if b, err = sliceRange(b, rng, resp.StatusCode, resp.Header.Get("Content-Range")); err != nil {
 			f.track.AddBytes(-cr.n)
 			return httpx.Retryable(err)
 		}
@@ -134,10 +134,17 @@ func (f *fetcher) blob(ctx context.Context, url string, rng *ByteRange, key *Key
 }
 
 // sliceRange returns the requested bytes of a response body: a 206 body already is the
-// range, while a 200 means the server ignored Range and sent the whole resource.
-func sliceRange(b []byte, rng *ByteRange, status int) ([]byte, error) {
+// range its Content-Range names, while a 200 means the server ignored Range and sent the
+// whole resource.
+func sliceRange(b []byte, rng *ByteRange, status int, contentRange string) ([]byte, error) {
 	if rng == nil {
 		return b, nil
+	}
+	if status == http.StatusPartialContent {
+		first, last, _, ok := httpx.ParseContentRange(contentRange)
+		if !ok || first != rng.Offset || last != rng.Offset+rng.Length-1 {
+			return nil, fmt.Errorf("server sent Content-Range %q for %s", contentRange, rng.Header())
+		}
 	}
 	if status == http.StatusOK {
 		if int64(len(b)) < rng.Offset+rng.Length {

@@ -217,6 +217,29 @@ func TestBodyStallTimeout(t *testing.T) {
 	}
 }
 
+func TestParseContentRange(t *testing.T) {
+	type want struct {
+		first, last, complete int64
+		ok                    bool
+	}
+	for v, w := range map[string]want{
+		"bytes 0-0/12345": {0, 0, 12345, true},
+		"bytes 5-9/*":     {5, 9, -1, true},
+		"BYTES 0-0/1":     {0, 0, 1, true},
+		"Bytes 5-9/*":     {5, 9, -1, true},
+		"bytes 5-9/9":     {},
+		"bytes 9-5/100":   {},
+		"bytes */100":     {},
+		"items 0-0/1":     {},
+		"":                {},
+	} {
+		first, last, complete, ok := ParseContentRange(v)
+		if (want{first, last, complete, ok}) != w {
+			t.Errorf("%q = %d, %d, %d, %v, want %+v", v, first, last, complete, ok, w)
+		}
+	}
+}
+
 func TestParseRetryAfter(t *testing.T) {
 	if parseRetryAfter("") != 0 || parseRetryAfter("bogus") != 0 {
 		t.Error("invalid values must give 0")
