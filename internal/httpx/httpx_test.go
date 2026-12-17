@@ -15,6 +15,17 @@ func newClient(retries int) *Client {
 	return New(Config{Retries: retries, Timeout: 2 * time.Second, Backoff: time.Millisecond})
 }
 
+// get fetches url with extra headers and returns the whole body.
+func get(ctx context.Context, c *Client, url string, extra http.Header) ([]byte, error) {
+	var body []byte
+	err := c.Fetch(ctx, url, extra, func(resp *http.Response) error {
+		b, err := io.ReadAll(resp.Body)
+		body = b
+		return err
+	})
+	return body, err
+}
+
 func TestHeadersOnEveryRequest(t *testing.T) {
 	var got http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +38,7 @@ func TestHeadersOnEveryRequest(t *testing.T) {
 		UserAgent: "grabz/test",
 		Timeout:   time.Second,
 	})
-	if _, err := c.Get(context.Background(), srv.URL, http.Header{"Range": {"bytes=0-0"}}); err != nil {
+	if _, err := get(context.Background(), c, srv.URL, http.Header{"Range": {"bytes=0-0"}}); err != nil {
 		t.Fatal(err)
 	}
 	for k, want := range map[string]string{
@@ -56,7 +67,7 @@ func TestHeaderPrecedence(t *testing.T) {
 		UserAgent: "grabz/test",
 		Timeout:   time.Second,
 	})
-	if _, err := c.Get(context.Background(), srv.URL, http.Header{"Range": {"bytes=0-0"}}); err != nil {
+	if _, err := get(context.Background(), c, srv.URL, http.Header{"Range": {"bytes=0-0"}}); err != nil {
 		t.Fatal(err)
 	}
 	for k, want := range map[string]string{
@@ -75,7 +86,7 @@ func TestHeaderRangeNeverSent(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := New(Config{Headers: http.Header{"Range": {"bytes=5-9"}}, Timeout: time.Second})
-	if _, err := c.Get(context.Background(), srv.URL, nil); err != nil {
+	if _, err := get(context.Background(), c, srv.URL, nil); err != nil {
 		t.Fatal(err)
 	}
 	if vs := got.Values("Range"); len(vs) != 0 {
@@ -90,7 +101,7 @@ func TestHeaderHostSetsRequestHost(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := New(Config{Headers: http.Header{"Host": {"video.example"}}, Timeout: time.Second})
-	if _, err := c.Get(context.Background(), srv.URL, nil); err != nil {
+	if _, err := get(context.Background(), c, srv.URL, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got != "video.example" {
@@ -107,7 +118,7 @@ func TestHeaderHostNotSentToRedirectTargetOnAnotherHost(t *testing.T) {
 	srv := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusFound))
 	defer srv.Close()
 	c := New(Config{Headers: http.Header{"Host": {"video.example"}}, Timeout: time.Second})
-	if _, err := c.Get(context.Background(), srv.URL, nil); err != nil {
+	if _, err := get(context.Background(), c, srv.URL, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := target.Listener.Addr().String(); got != want {
@@ -125,7 +136,7 @@ func TestRetryStatusThenSuccess(t *testing.T) {
 			}
 			_, _ = io.WriteString(w, "ok")
 		}))
-		b, err := newClient(3).Get(context.Background(), srv.URL, nil)
+		b, err := get(context.Background(), newClient(3), srv.URL, nil)
 		srv.Close()
 		if err != nil || string(b) != "ok" || n.Load() != 2 {
 			t.Errorf("status %d: body=%q err=%v attempts=%d", status, b, err, n.Load())
@@ -140,7 +151,7 @@ func TestFailFastOnOtherClientErrors(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer srv.Close()
-	_, err := newClient(5).Get(context.Background(), srv.URL, nil)
+	_, err := get(context.Background(), newClient(5), srv.URL, nil)
 	var he *Error
 	if !errors.As(err, &he) || he.Status != 403 || n.Load() != 1 {
 		t.Fatalf("err=%v attempts=%d", err, n.Load())
@@ -154,7 +165,7 @@ func TestRetriesExhausted(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	_, err := newClient(2).Get(context.Background(), srv.URL, nil)
+	_, err := get(context.Background(), newClient(2), srv.URL, nil)
 	var he *Error
 	if !errors.As(err, &he) || he.Status != 500 || n.Load() != 3 {
 		t.Fatalf("err=%v attempts=%d", err, n.Load())
@@ -165,7 +176,7 @@ func TestNetworkErrorRetried(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL
 	srv.Close()
-	_, err := newClient(1).Get(context.Background(), url, nil)
+	_, err := get(context.Background(), newClient(1), url, nil)
 	var he *Error
 	if !errors.As(err, &he) || he.Status != 0 {
 		t.Fatalf("err=%v", err)
@@ -183,7 +194,7 @@ func TestRetryAfterHonored(t *testing.T) {
 	}))
 	defer srv.Close()
 	start := time.Now()
-	if _, err := newClient(1).Get(context.Background(), srv.URL, nil); err != nil {
+	if _, err := get(context.Background(), newClient(1), srv.URL, nil); err != nil {
 		t.Fatal(err)
 	}
 	if time.Since(start) < 900*time.Millisecond {
@@ -227,7 +238,7 @@ func TestContextCanceled(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	_, err := newClient(3).Get(ctx, srv.URL, nil)
+	_, err := get(ctx, newClient(3), srv.URL, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err=%v", err)
 	}
@@ -243,7 +254,7 @@ func TestBodyStallTimeout(t *testing.T) {
 	defer srv.Close()
 	c := New(Config{Timeout: 100 * time.Millisecond})
 	start := time.Now()
-	_, err := c.Get(context.Background(), srv.URL, nil)
+	_, err := get(context.Background(), c, srv.URL, nil)
 	var he *Error
 	if !errors.As(err, &he) || errors.Is(err, context.Canceled) || time.Since(start) > 2*time.Second {
 		t.Fatalf("err=%v after %v", err, time.Since(start))

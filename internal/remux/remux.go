@@ -4,7 +4,6 @@ package remux
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -102,10 +101,4 @@ func Run(ctx context.Context, ffmpeg string, inputs []string, final string) erro
 		return &Error{Msg: "cannot move the remuxed file into place", Err: err}
 	}
 	return nil
-}
-
-// IsError reports whether err is a *Error.
-func IsError(err error) bool {
-	var e *Error
-	return errors.As(err, &e)
 }

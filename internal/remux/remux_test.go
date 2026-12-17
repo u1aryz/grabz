@@ -54,12 +54,13 @@ func TestPartPathKeepsExtension(t *testing.T) {
 }
 
 func TestLocateMissing(t *testing.T) {
+	var re *Error
 	_, err := Locate(filepath.Join(t.TempDir(), "nope"))
-	if !IsError(err) {
+	if !errors.As(err, &re) {
 		t.Fatalf("got %v, want *Error", err)
 	}
 	t.Setenv("PATH", t.TempDir())
-	if _, err := Locate(""); !IsError(err) {
+	if _, err := Locate(""); !errors.As(err, &re) {
 		t.Fatalf("PATH lookup: got %v, want *Error", err)
 	}
 }

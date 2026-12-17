@@ -90,17 +90,6 @@ type retryableError struct{ err error }
 func (e *retryableError) Error() string { return e.err.Error() }
 func (e *retryableError) Unwrap() error { return e.err }
 
-// Get fetches url with extra headers and returns the whole body.
-func (c *Client) Get(ctx context.Context, url string, extra http.Header) ([]byte, error) {
-	var body []byte
-	err := c.Fetch(ctx, url, extra, func(resp *http.Response) error {
-		b, err := io.ReadAll(resp.Body)
-		body = b
-		return err
-	})
-	return body, err
-}
-
 // Fetch issues GET url and passes each 2xx response to handle. Failed attempts are retried
 // when the status is retryable, the connection fails, the body read fails, or handle
 // returns an error wrapped by Retryable. handle must be safe to run again from scratch.
