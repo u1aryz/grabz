@@ -192,6 +192,59 @@ func TestChunkRetriedAfterMismatchedContentRange(t *testing.T) {
 	}
 }
 
+func TestRangedDownloadFailsWhenResourceChanges(t *testing.T) {
+	v1, v2 := testData(10000), testData(10000)
+	mod := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		etag1, etag2 string
+		mod2         time.Time
+		wantErr      bool
+	}{
+		{"strong etag", `"v1"`, `"v2"`, mod, true},
+		{"last-modified", "", "", mod.Add(time.Hour), true},
+		{"weak etag uses last-modified", `W/"v1"`, `W/"v2"`, mod.Add(time.Hour), true},
+		{"unchanged", `"v1"`, `"v1"`, mod, false},
+		{"unchanged with weak etag", `W/"v1"`, `W/"v1"`, mod, false},
+		{"lowercase weak etag uses last-modified", `w/"v1"`, `w/"v2"`, mod.Add(time.Hour), true},
+		{"unchanged with lowercase weak etag", `w/"v1"`, `w/"v1"`, mod, false},
+		{"unchanged with unquoted etag", "v1", "v1", mod, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, etag, modtime := v1, tc.etag1, mod
+				if r.Header.Get("Range") != "bytes=0-0" {
+					etag, modtime = tc.etag2, tc.mod2
+					if tc.wantErr {
+						data = v2
+					}
+				}
+				if etag != "" {
+					w.Header().Set("ETag", etag)
+				}
+				http.ServeContent(w, r, "", modtime, bytes.NewReader(data))
+			}))
+			defer srv.Close()
+			info, err := Probe(context.Background(), client(), srv.URL)
+			if err != nil || !info.Ranged {
+				t.Fatalf("info=%+v err=%v", info, err)
+			}
+			f := tmpFile(t)
+			_, err = Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 2, ChunkSize: 4000, Track: &counter{}})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("want an error for a resource that changed")
+				}
+				return
+			}
+			got, _ := os.ReadFile(f.Name())
+			if err != nil || !bytes.Equal(got, v1) {
+				t.Fatalf("err=%v, file matches=%v", err, bytes.Equal(got, v1))
+			}
+		})
+	}
+}
+
 func TestRangeIgnoredMidDownloadFails(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(testData(100))

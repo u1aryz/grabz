@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 
 	"golang.org/x/sync/errgroup"
 
@@ -27,6 +28,9 @@ type Info struct {
 	// Ranged is true when the server honors Range requests and Size is known.
 	Ranged      bool
 	ContentType string
+	// Validator is the strong ETag, else the Last-Modified, sent as If-Range with each
+	// range so that a resource that changes mid-download fails instead of mixing versions.
+	Validator string
 	// Head holds up to the first bytes of the body, for content sniffing.
 	Head []byte
 }
@@ -36,6 +40,9 @@ func Probe(ctx context.Context, c *httpx.Client, url string) (Info, error) {
 	info := Info{Size: progress.Unknown}
 	err := c.Fetch(ctx, url, http.Header{"Range": {"bytes=0-0"}}, func(resp *http.Response) error {
 		info.ContentType = resp.Header.Get("Content-Type")
+		if info.Validator = resp.Header.Get("ETag"); len(info.Validator) < 2 || !strings.HasPrefix(info.Validator, `"`) || !strings.HasSuffix(info.Validator, `"`) {
+			info.Validator = resp.Header.Get("Last-Modified")
+		}
 		if resp.StatusCode == http.StatusPartialContent {
 			if _, _, total, ok := httpx.ParseContentRange(resp.Header.Get("Content-Range")); ok && total > 0 {
 				info.Size, info.Ranged = total, true
@@ -76,7 +83,7 @@ func Download(ctx context.Context, c *httpx.Client, url string, info Info, f *os
 	if chunk <= 0 {
 		chunk = DefaultChunkSize
 	}
-	if err := downloadRanged(ctx, c, url, f, info.Size, chunk, max(opt.Concurrency, 1), opt.Track); err != nil {
+	if err := downloadRanged(ctx, c, url, f, info, chunk, max(opt.Concurrency, 1), opt.Track); err != nil {
 		return 0, err
 	}
 	return info.Size, nil
@@ -105,29 +112,35 @@ func downloadStream(ctx context.Context, c *httpx.Client, url string, f *os.File
 	return n, err
 }
 
-func downloadRanged(ctx context.Context, c *httpx.Client, url string, f *os.File, size, chunk int64, workers int, track progress.Track) error {
-	if err := f.Truncate(size); err != nil {
+func downloadRanged(ctx context.Context, c *httpx.Client, url string, f *os.File, info Info, chunk int64, workers int, track progress.Track) error {
+	if err := f.Truncate(info.Size); err != nil {
 		return err
 	}
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(workers)
-	for start := int64(0); start < size; start += chunk {
-		end := min(start+chunk, size) - 1
-		g.Go(func() error { return fetchRange(ctx, c, url, f, start, end, size, track) })
+	for start := int64(0); start < info.Size; start += chunk {
+		end := min(start+chunk, info.Size) - 1
+		g.Go(func() error { return fetchRange(ctx, c, url, f, info, start, end, track) })
 	}
 	return g.Wait()
 }
 
-func fetchRange(ctx context.Context, c *httpx.Client, url string, f *os.File, start, end, size int64, track progress.Track) error {
+func fetchRange(ctx context.Context, c *httpx.Client, url string, f *os.File, info Info, start, end int64, track progress.Track) error {
 	hdr := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", start, end)}}
+	if info.Validator != "" {
+		hdr.Set("If-Range", info.Validator)
+	}
 	want := end - start + 1
 	return c.Fetch(ctx, url, hdr, func(resp *http.Response) error {
 		if resp.StatusCode != http.StatusPartialContent {
+			if info.Validator != "" {
+				return fmt.Errorf("%s changed during the download (HTTP %d to an If-Range request)", url, resp.StatusCode)
+			}
 			return fmt.Errorf("server ignored range %d-%d (HTTP %d)", start, end, resp.StatusCode)
 		}
 		cr := resp.Header.Get("Content-Range")
-		if first, last, total, ok := httpx.ParseContentRange(cr); !ok || first != start || last != end || total != -1 && total != size {
-			return httpx.Retryable(fmt.Errorf("server sent Content-Range %q for range %d-%d/%d", cr, start, end, size))
+		if first, last, total, ok := httpx.ParseContentRange(cr); !ok || first != start || last != end || total != -1 && total != info.Size {
+			return httpx.Retryable(fmt.Errorf("server sent Content-Range %q for range %d-%d/%d", cr, start, end, info.Size))
 		}
 		w := &countingWriter{w: io.NewOffsetWriter(f, start), track: track}
 		_, err := io.Copy(w, io.LimitReader(resp.Body, want))
