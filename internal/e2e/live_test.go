@@ -193,32 +193,37 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-func TestLiveSIGINTFinalizesAndExitsZero(t *testing.T) {
+func TestLiveSignalFinalizesAndExitsZero(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("SIGINT delivery is not supported on Windows")
+		t.Skip("signal delivery is not supported on Windows")
 	}
 	t.Parallel()
-	segs := fakeSegments(20)
-	srv := newLiveServer(t, segs, growing(20, 2, false))
-	outDir := t.TempDir()
-	out := filepath.Join(outDir, "live.ts")
-	cmd, wait := startGrabz(t, "--progress", "json", "-o", out, srv.URL+"/live.m3u8")
-	waitFor(t, "three segments", func() bool { return srv.segHits.Load() >= 3 })
-	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
-	res := wait()
-	if res.code != 0 {
-		t.Fatalf("code=%d stderr=%s", res.code, res.stderr)
-	}
-	got := readFile(t, out)
-	if len(got) == 0 || !bytes.HasPrefix(concat(segs), got) {
-		t.Fatalf("output (%d bytes) is not a prefix of the stream", len(got))
-	}
-	noLeftovers(t, outDir)
-	evs := parseEvents(t, res.stdout)
-	if len(eventsOfType(evs, "done")) != 1 || len(eventsOfType(evs, "error")) != 0 {
-		t.Errorf("want one done and no error event: %v", evs[len(evs)-1])
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
+			segs := fakeSegments(20)
+			srv := newLiveServer(t, segs, growing(20, 2, false))
+			outDir := t.TempDir()
+			out := filepath.Join(outDir, "live.ts")
+			cmd, wait := startGrabz(t, "--progress", "json", "-o", out, srv.URL+"/live.m3u8")
+			waitFor(t, "three segments", func() bool { return srv.segHits.Load() >= 3 })
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			res := wait()
+			if res.code != 0 {
+				t.Fatalf("code=%d stderr=%s", res.code, res.stderr)
+			}
+			got := readFile(t, out)
+			if len(got) == 0 || !bytes.HasPrefix(concat(segs), got) {
+				t.Fatalf("output (%d bytes) is not a prefix of the stream", len(got))
+			}
+			noLeftovers(t, outDir)
+			evs := parseEvents(t, res.stdout)
+			if len(eventsOfType(evs, "done")) != 1 || len(eventsOfType(evs, "error")) != 0 {
+				t.Errorf("want one done and no error event: %v", evs[len(evs)-1])
+			}
+		})
 	}
 }
 

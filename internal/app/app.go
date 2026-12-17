@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/u1aryz/grabz/internal/direct"
@@ -26,16 +27,16 @@ import (
 // ErrInterrupted is returned when the user interrupts a download.
 var ErrInterrupted = fmt.Errorf("interrupted: %w", context.Canceled)
 
-// Run downloads opts.URL. SIGINT cancels the download and removes temp files, except for
-// a live HLS recording and an unknown-size direct download with data: those are saved.
-// A second SIGINT stops saving them too and keeps the raw recording.
+// Run downloads opts.URL. SIGINT or SIGTERM cancels the download and removes temp files,
+// except for a live HLS recording and an unknown-size direct download with data: those
+// are saved. A second signal stops saving them too and keeps the raw recording.
 func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	finish, stopFinish := context.WithCancel(ctx)
 	defer stopFinish()
 	ctx, interrupt := context.WithCancel(finish)
 	defer interrupt()
 	sigs := make(chan os.Signal, 2)
-	signal.Notify(sigs, os.Interrupt)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigs)
 	go func() {
 		for _, cancel := range []context.CancelFunc{interrupt, stopFinish} {
