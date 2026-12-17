@@ -244,7 +244,8 @@ func TestBodyStallTimeout(t *testing.T) {
 	c := New(Config{Timeout: 100 * time.Millisecond})
 	start := time.Now()
 	_, err := c.Get(context.Background(), srv.URL, nil)
-	if err == nil || time.Since(start) > 2*time.Second {
+	var he *Error
+	if !errors.As(err, &he) || errors.Is(err, context.Canceled) || time.Since(start) > 2*time.Second {
 		t.Fatalf("err=%v after %v", err, time.Since(start))
 	}
 }

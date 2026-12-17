@@ -24,6 +24,8 @@ const (
 	maxRetryAfter  = 60 * time.Second
 )
 
+var errStalled = errors.New("no body data received within the timeout")
+
 // Config configures a Client.
 type Config struct {
 	// Headers are sent on every request (from -H), except Range, which only grabz sets.
@@ -148,8 +150,8 @@ func (c *Client) shouldRetry(err error) bool {
 
 // attempt runs one request. A non-*Error return is permanent and carries the handler error.
 func (c *Client) attempt(ctx context.Context, url string, extra http.Header, handle func(*http.Response) error) (time.Duration, error) {
-	reqCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	reqCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, err
@@ -184,8 +186,8 @@ func (c *Client) attempt(ctx context.Context, url string, extra http.Header, han
 		}
 		return ra, &Error{URL: url, Status: resp.StatusCode, Err: errors.New(resp.Status)}
 	}
-	body := &stallBody{rc: resp.Body, timeout: c.cfg.Timeout}
-	body.timer = time.AfterFunc(c.cfg.Timeout, cancel)
+	body := &stallBody{rc: resp.Body, ctx: reqCtx, timeout: c.cfg.Timeout}
+	body.timer = time.AfterFunc(c.cfg.Timeout, func() { cancel(errStalled) })
 	defer body.timer.Stop()
 	resp.Body = body
 	if err := handle(resp); err != nil {
@@ -201,9 +203,11 @@ func (c *Client) attempt(ctx context.Context, url string, extra http.Header, han
 	return 0, nil
 }
 
-// stallBody cancels the request when no body bytes arrive within timeout.
+// stallBody cancels the request with errStalled when no body bytes arrive within timeout,
+// and reports errStalled as the read error, whatever error the transport returns for it.
 type stallBody struct {
 	rc      io.ReadCloser
+	ctx     context.Context
 	timer   *time.Timer
 	timeout time.Duration
 	failed  bool
@@ -216,6 +220,9 @@ func (b *stallBody) Read(p []byte) (int, error) {
 	}
 	if err != nil && err != io.EOF {
 		b.failed = true
+		if errors.Is(context.Cause(b.ctx), errStalled) {
+			err = errStalled
+		}
 	}
 	return n, err
 }
