@@ -43,6 +43,13 @@ func TestUsageErrors(t *testing.T) {
 		"bad progress":     {"--progress", "fancy", u},
 		"bad header":       {"-H", "nocolon", u},
 		"unknown flag":     {"--insecure", u},
+		"header name":      {"--retries", "0", "-H", "X@Y: v", u},
+		"header name ctl":  {"--retries", "0", "-H", "X\x01Y: v", u},
+		"header value ctl": {"--retries", "0", "-H", "X-A: a\x01b", u},
+		"header value del": {"--retries", "0", "-H", "X-A: a\x7fb", u},
+		"header value lf":  {"--retries", "0", "-H", "X-A: a\nb", u},
+		"referer ctl":      {"--retries", "0", "--referer", "http://r/\r\nX: y", u},
+		"user agent ctl":   {"--retries", "0", "--user-agent", "ua\x00", u},
 	} {
 		code, _, errOut := run(args...)
 		if code != 2 || errOut == "" {
@@ -95,5 +102,9 @@ func TestParseHeaders(t *testing.T) {
 	}
 	if _, err := parseHeaders([]string{": v"}); err == nil {
 		t.Fatal("want error")
+	}
+	h, err = parseHeaders([]string{"X-Tab: a\tb", "X-Obs: café", "x!#$%&'*+-.^_`|~09: v"})
+	if err != nil || h.Get("X-Tab") != "a\tb" || h.Get("X-Obs") != "café" {
+		t.Fatalf("%v %v", h, err)
 	}
 }

@@ -147,11 +147,15 @@ func parseOptions(c *ucli.Command) (app.Options, error) {
 	if o.Type, err = parseKind(c.String("type")); err != nil {
 		return o, err
 	}
-	o.Referer = c.String("referer")
+	if o.Referer = c.String("referer"); hasCTL(o.Referer) {
+		return o, app.Usagef("--referer contains a control character")
+	}
 	if o.Headers, err = parseHeaders(c.StringSlice("header")); err != nil {
 		return o, err
 	}
-	o.UserAgent = c.String("user-agent")
+	if o.UserAgent = c.String("user-agent"); hasCTL(o.UserAgent) {
+		return o, app.Usagef("--user-agent contains a control character")
+	}
 	if o.Retries = c.Int("retries"); o.Retries < 0 {
 		return o, app.Usagef("--retries must be 0 or greater")
 	}
@@ -189,13 +193,25 @@ func parseHeaders(raw []string) (http.Header, error) {
 	h := http.Header{}
 	for _, line := range raw {
 		name, value, ok := strings.Cut(line, ":")
-		name = strings.TrimSpace(name)
-		if !ok || name == "" || strings.ContainsAny(name, " \t\r\n") {
+		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+		if !ok || name == "" || strings.Trim(name, headerNameChars) != "" {
 			return nil, app.Usagef("invalid header %q (want \"Name: value\")", line)
 		}
-		h.Add(name, strings.TrimSpace(value))
+		if hasCTL(value) {
+			return nil, app.Usagef("header %q contains a control character", line)
+		}
+		h.Add(name, value)
 	}
 	return h, nil
+}
+
+// headerNameChars are the characters of an RFC 9110 token, the syntax of a header name.
+const headerNameChars = "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+// hasCTL reports whether s contains a control character other than HTAB, which RFC 9110
+// forbids in a header value.
+func hasCTL(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 && r != '\t' || r == 0x7f })
 }
 
 func setupLogging(w io.Writer, verbose, quiet bool) {
