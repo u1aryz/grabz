@@ -166,7 +166,7 @@ func fetchLive(ctx context.Context, f *fetcher, l *Limiter, seg Segment, prev *I
 			return nil, nil, err
 		}
 	}
-	data, err = f.blob(ctx, seg.URL, seg.Range, seg.Key, seg.Seq)
+	data, err = f.segment(ctx, seg)
 	return init, data, err
 }
 

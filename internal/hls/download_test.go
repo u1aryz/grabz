@@ -5,12 +5,19 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -361,5 +368,117 @@ func TestDownloadByteRangeWrongLengthBodyFails(t *testing.T) {
 				t.Fatalf("err=%v, want an *httpx.Error", err)
 			}
 		})
+	}
+}
+
+// bmp1x1 is a 58-byte 1x1 24-bit BMP, the image hosts most often put in front of a TS segment.
+func bmp1x1() []byte {
+	b := make([]byte, 58)
+	copy(b, "BM")
+	binary.LittleEndian.PutUint32(b[2:], 58)  // file size
+	binary.LittleEndian.PutUint32(b[10:], 54) // pixel data offset
+	binary.LittleEndian.PutUint32(b[14:], 40) // BITMAPINFOHEADER size
+	binary.LittleEndian.PutUint32(b[18:], 1)  // width
+	binary.LittleEndian.PutUint32(b[22:], 1)  // height
+	binary.LittleEndian.PutUint16(b[26:], 1)  // planes
+	binary.LittleEndian.PutUint16(b[28:], 24) // bits per pixel
+	binary.LittleEndian.PutUint32(b[34:], 4)  // pixel data size
+	copy(b[54:], []byte{0xff, 0xff, 0xff})    // one white pixel, padded to 4 bytes
+	return b
+}
+
+// tinyImages returns a 1x1 image in each format hosts disguise TS segments as.
+func tinyImages(t *testing.T) map[string][]byte {
+	t.Helper()
+	img := image.NewPaletted(image.Rect(0, 0, 1, 1), color.Palette{color.Black, color.White})
+	out := map[string][]byte{"bmp": bmp1x1()}
+	for name, enc := range map[string]func(io.Writer, image.Image) error{
+		"png":  png.Encode,
+		"jpeg": func(w io.Writer, m image.Image) error { return jpeg.Encode(w, m, nil) },
+		"gif":  func(w io.Writer, m image.Image) error { return gif.Encode(w, m, nil) },
+	} {
+		var b bytes.Buffer
+		if err := enc(&b, img); err != nil {
+			t.Fatal(err)
+		}
+		out[name] = b.Bytes()
+	}
+	return out
+}
+
+// fakeTS returns four TS packets: each is the sync byte followed by fill.
+func fakeTS(fill byte) []byte {
+	var b []byte
+	for range 4 {
+		b = append(append(b, 0x47), bytes.Repeat([]byte{fill}, 187)...)
+	}
+	return b
+}
+
+// downloadBodies serves bodies as the segments of one playlist, AES-128 encrypted when key
+// is set, and returns what Download writes.
+func downloadBodies(t *testing.T, key []byte, bodies ...[]byte) []byte {
+	t.Helper()
+	k := &Key{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/key" {
+			_, _ = w.Write(key)
+			return
+		}
+		i, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/s"))
+		b := bodies[i]
+		if key != nil {
+			b = encrypt(t, b, key, k.IVFor(uint64(i)))
+		}
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	k.URL = srv.URL + "/key"
+	m := &Media{}
+	for i := range bodies {
+		seg := Segment{URL: fmt.Sprintf("%s/s%d", srv.URL, i), Seq: uint64(i)}
+		if key != nil {
+			seg.Key = k
+		}
+		m.Segments = append(m.Segments, seg)
+	}
+	var out bytes.Buffer
+	if err := Download(t.Context(), testClient(), m, &out, DownloadOptions{Limiter: NewLimiter(2), Track: &countTrack{}}); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestDownloadDropsAnImageThatDisguisesATSSegment(t *testing.T) {
+	images := tinyImages(t)
+	want := slices.Concat(fakeTS(1), fakeTS(2))
+	for _, tc := range []struct {
+		name     string
+		img, key []byte
+	}{
+		{"bmp", images["bmp"], nil},
+		{"png", images["png"], nil},
+		{"jpeg", images["jpeg"], nil},
+		{"gif", images["gif"], nil},
+		{"bmp aes-128", images["bmp"], bytes.Repeat([]byte{3}, 16)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := downloadBodies(t, tc.key, slices.Concat(tc.img, fakeTS(1)), slices.Concat(tc.img, fakeTS(2)))
+			if !bytes.Equal(got, want) {
+				t.Fatalf("got %d bytes starting % x, want the %d TS bytes", len(got), got[:min(8, len(got))], len(want))
+			}
+		})
+	}
+}
+
+func TestDownloadKeepsSegmentsThatAreNotDisguisedTS(t *testing.T) {
+	for name, body := range map[string][]byte{
+		"plain TS":           fakeTS(1),
+		"image alone":        bmp1x1(),
+		"image without a TS": slices.Concat(bmp1x1(), bytes.Repeat([]byte{1}, 4*tsPacketSize)),
+	} {
+		if got := downloadBodies(t, nil, body); !bytes.Equal(got, body) {
+			t.Errorf("%s: got %d bytes starting % x, want the %d bytes unchanged", name, len(got), got[:min(8, len(got))], len(body))
+		}
 	}
 }

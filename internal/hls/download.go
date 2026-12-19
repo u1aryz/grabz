@@ -54,7 +54,7 @@ func Download(ctx context.Context, c *httpx.Client, m *Media, w io.Writer, opt D
 					s.init, s.err = f.blob(ctx, init.URL, init.Range, init.Key, init.Seq)
 				}
 				if s.err == nil {
-					s.data, s.err = f.blob(ctx, seg.URL, seg.Range, seg.Key, seg.Seq)
+					s.data, s.err = f.segment(ctx, seg)
 				}
 				return nil
 			})
@@ -94,6 +94,15 @@ type fetcher struct {
 	c     *httpx.Client
 	keys  *keyCache
 	track progress.Track
+}
+
+// segment fetches seg's media data and drops an image that disguises it (see stripImagePrefix).
+func (f *fetcher) segment(ctx context.Context, seg Segment) ([]byte, error) {
+	b, err := f.blob(ctx, seg.URL, seg.Range, seg.Key, seg.Seq)
+	if err != nil {
+		return nil, err
+	}
+	return stripImagePrefix(b), nil
 }
 
 // blob fetches one resource (optionally a byte range) and decrypts it when key is set.

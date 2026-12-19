@@ -438,6 +438,36 @@ func TestHLSRealFFmpegOutputPassesFFprobe(t *testing.T) {
 	}
 }
 
+// bmp1x1 is a 58-byte 1x1 24-bit BMP, the image hosts most often put in front of a TS
+// segment: a file header (size 58, pixel data at 54), a BITMAPINFOHEADER, and one white
+// pixel padded to 4 bytes.
+const bmp1x1 = "BM\x3a\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00" +
+	"\x28\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x18\x00" +
+	"\x00\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" +
+	"\x00\x00\x00\x00\x00\x00\x00\x00" +
+	"\xff\xff\xff\x00"
+
+func TestHLSDropsAnImageThatDisguisesATSSegment(t *testing.T) {
+	ffmpeg, _ := ffmpegTools(t)
+	dir := t.TempDir()
+	genHLS(t, ffmpeg, dir, "both", 440)
+	segments := readSegments(t, dir)
+	files := map[string]string{"/index.m3u8": mediaPlaylist(len(segments), "seg", ".bmp", "")}
+	var want []byte
+	for i, s := range segments {
+		files[fmt.Sprintf("/seg%d.bmp", i)] = bmp1x1 + string(s)
+		want = append(want, s...)
+	}
+	srv := newHLSServer(t, 0, files)
+	out := filepath.Join(t.TempDir(), "v.ts")
+	if res := run(t, srv, out, "-j", "3"); res.code != 0 {
+		t.Fatalf("code=%d stderr=%s", res.code, res.stderr)
+	}
+	if got := readFile(t, out); !bytes.Equal(got, want) {
+		t.Fatalf("output is %d bytes starting % x, want the %d bytes of the original segments", len(got), got[:min(8, len(got))], len(want))
+	}
+}
+
 func TestHLSSIGINTRemovesPartAndExits130(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("SIGINT delivery is not supported on Windows")

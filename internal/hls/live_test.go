@@ -194,6 +194,21 @@ func TestRecordWritesChangedInitOnce(t *testing.T) {
 	}
 }
 
+func TestRecordDropsAnImageThatDisguisesATSSegment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/s"), ".ts"))
+		_, _ = w.Write(slices.Concat(bmp1x1(), fakeTS(byte(i+1))))
+	}))
+	defer srv.Close()
+	out, _, _, _, err := recordLoads(t, []*Media{window(srv.URL, 0, 2, false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := slices.Concat(fakeTS(1), fakeTS(2), fakeTS(3)); !bytes.Equal(out, want) {
+		t.Fatalf("got %d bytes starting % x, want the %d TS bytes", len(out), out[:min(8, len(out))], len(want))
+	}
+}
+
 func TestLiveCursor(t *testing.T) {
 	var c liveCursor
 	fresh, lost, _ := c.fresh([]Segment{{Seq: 10}, {Seq: 11}}, nil)
