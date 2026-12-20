@@ -3,6 +3,7 @@ package direct
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,10 +37,20 @@ type Info struct {
 	Head []byte
 }
 
-// Probe issues GET Range: bytes=0-0 to learn the size and Range support.
+// Probe issues GET Range: bytes=0-0 to learn the size and Range support, falling back
+// to a plain GET when the server answers 416 Range Not Satisfiable (such as for a 0-byte file).
 func Probe(ctx context.Context, c *httpx.Client, url string) (Info, error) {
+	info, err := probe(ctx, c, url, http.Header{"Range": {"bytes=0-0"}})
+	var he *httpx.Error
+	if errors.As(err, &he) && he.Status == http.StatusRequestedRangeNotSatisfiable {
+		return probe(ctx, c, url, nil)
+	}
+	return info, err
+}
+
+func probe(ctx context.Context, c *httpx.Client, url string, extra http.Header) (Info, error) {
 	info := Info{Size: progress.Unknown}
-	err := c.Fetch(ctx, url, http.Header{"Range": {"bytes=0-0"}}, func(resp *http.Response) error {
+	err := c.Fetch(ctx, url, extra, func(resp *http.Response) error {
 		cur := Info{
 			Size:        progress.Unknown,
 			ContentType: resp.Header.Get("Content-Type"),

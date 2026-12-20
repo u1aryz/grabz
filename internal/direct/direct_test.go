@@ -81,6 +81,23 @@ func TestProbeUnknownLength(t *testing.T) {
 	}
 }
 
+func TestProbeFallsBackOnHTTP416(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "" {
+			w.Header().Set("Content-Range", "bytes */0")
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Length", "0")
+	}))
+	defer srv.Close()
+	info, err := Probe(context.Background(), client(), srv.URL)
+	if err != nil || info.Ranged || info.Size != 0 || info.ContentType != "video/mp4" {
+		t.Fatalf("info=%+v err=%v", info, err)
+	}
+}
+
 func TestProbeResetsStateAcrossRetries(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
