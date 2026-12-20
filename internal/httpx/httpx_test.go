@@ -217,6 +217,20 @@ func TestHandlerRetryableError(t *testing.T) {
 	}
 }
 
+func TestHandlerNonRetryableError(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	err := newClient(3).Fetch(context.Background(), srv.URL, nil, func(*http.Response) error {
+		n.Add(1)
+		return NonRetryable(errors.New("resource changed"))
+	})
+	var he *Error
+	if !errors.As(err, &he) || n.Load() != 1 {
+		t.Fatalf("err=%v attempts=%d, want *Error with 1 attempt", err, n.Load())
+	}
+}
+
 func TestHandlerPermanentError(t *testing.T) {
 	var n atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))

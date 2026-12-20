@@ -46,8 +46,9 @@ type Config struct {
 type Error struct {
 	URL string
 	// Status is the last HTTP status, or 0 for a network error.
-	Status int
-	Err    error
+	Status  int
+	Err     error
+	noRetry bool
 }
 
 func (e *Error) Error() string {
@@ -85,10 +86,18 @@ func New(cfg Config) *Client {
 // Retryable marks err as worth retrying when returned from a Fetch handler.
 func Retryable(err error) error { return &retryableError{err} }
 
+// NonRetryable marks err as an HTTP-layer failure that Fetch must not retry.
+func NonRetryable(err error) error { return &nonRetryableError{err} }
+
 type retryableError struct{ err error }
 
 func (e *retryableError) Error() string { return e.err.Error() }
 func (e *retryableError) Unwrap() error { return e.err }
+
+type nonRetryableError struct{ err error }
+
+func (e *nonRetryableError) Error() string { return e.err.Error() }
+func (e *nonRetryableError) Unwrap() error { return e.err }
 
 // Fetch issues GET url and passes each 2xx response to handle. Failed attempts are retried
 // when the status is retryable, the connection fails, the body read fails, or handle
@@ -123,7 +132,7 @@ func (c *Client) Fetch(ctx context.Context, url string, extra http.Header, handl
 
 func (c *Client) shouldRetry(err error) bool {
 	var he *Error
-	if !errors.As(err, &he) {
+	if !errors.As(err, &he) || he.noRetry {
 		return false
 	}
 	if he.Status == 0 {
@@ -183,11 +192,16 @@ func (c *Client) attempt(ctx context.Context, url string, extra http.Header, han
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
+		var nre *nonRetryableError
 		var re *retryableError
-		if body.failed || errors.As(err, &re) {
+		switch {
+		case errors.As(err, &nre):
+			return 0, &Error{URL: url, Err: err, noRetry: true}
+		case body.failed || errors.As(err, &re):
 			return 0, &Error{URL: url, Err: err}
+		default:
+			return 0, err
 		}
-		return 0, err
 	}
 	return 0, nil
 }

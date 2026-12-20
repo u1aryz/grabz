@@ -232,9 +232,11 @@ func TestRangedDownloadFailsWhenResourceChanges(t *testing.T) {
 		{"unchanged with unquoted etag", "v1", "v1", mod, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var chunkHits atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				data, etag, modtime := v1, tc.etag1, mod
 				if r.Header.Get("Range") != "bytes=0-0" {
+					chunkHits.Add(1)
 					etag, modtime = tc.etag2, tc.mod2
 					if tc.wantErr {
 						data = v2
@@ -251,10 +253,10 @@ func TestRangedDownloadFailsWhenResourceChanges(t *testing.T) {
 				t.Fatalf("info=%+v err=%v", info, err)
 			}
 			f := tmpFile(t)
-			_, err = Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 2, ChunkSize: 4000, Track: &counter{}})
+			_, err = Download(context.Background(), client(), srv.URL, info, f, Options{Concurrency: 1, ChunkSize: 4000, Track: &counter{}})
 			if tc.wantErr {
-				if !isHTTPError(err) {
-					t.Fatalf("err=%v, want an *httpx.Error for a resource that changed", err)
+				if !isHTTPError(err) || chunkHits.Load() != 1 {
+					t.Fatalf("err=%v chunkHits=%d, want *httpx.Error with 1 chunk attempt", err, chunkHits.Load())
 				}
 				return
 			}
