@@ -300,29 +300,27 @@ func TestLiveSeparateAudioOmitsUnrecordedTrack(t *testing.T) {
 	t.Run("raw", func(t *testing.T) {
 		t.Parallel()
 		vsegs := fakeSegments(2)
-		videoDone := make(chan struct{})
+		var videoPolls atomic.Int32
+		videoRecorded := make(chan struct{})
 		mux := http.NewServeMux()
 		mux.HandleFunc("/master.m3u8", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"en\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"a/live.m3u8\"\n" +
 				"#EXT-X-STREAM-INF:BANDWIDTH=900000,AUDIO=\"aud\"\nv/live.m3u8\n"))
 		})
 		mux.HandleFunc("/v/live.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			if videoPolls.Add(1) == 2 {
+				close(videoRecorded)
+			}
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n"))
 		})
 		mux.HandleFunc("/v/seg0.ts", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(vsegs[0])
-			select {
-			case <-videoDone:
-			default:
-				close(videoDone)
-			}
 		})
 		mux.HandleFunc("/a/live.m3u8", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n"))
 		})
 		mux.HandleFunc("/a/seg0.ts", func(w http.ResponseWriter, _ *http.Request) {
-			<-videoDone
-			time.Sleep(50 * time.Millisecond)
+			<-videoRecorded
 			w.WriteHeader(http.StatusForbidden)
 		})
 		srv := httptest.NewServer(mux)
@@ -353,29 +351,27 @@ func TestLiveSeparateAudioOmitsUnrecordedTrack(t *testing.T) {
 		dir := t.TempDir()
 		genHLS(t, ffmpeg, dir, "video", 0)
 		vsegs := readSegments(t, dir)
-		videoDone := make(chan struct{})
+		var videoPolls atomic.Int32
+		videoRecorded := make(chan struct{})
 		mux := http.NewServeMux()
 		mux.HandleFunc("/master.m3u8", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"en\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"a/live.m3u8\"\n" +
 				"#EXT-X-STREAM-INF:BANDWIDTH=900000,AUDIO=\"aud\"\nv/live.m3u8\n"))
 		})
 		mux.HandleFunc("/v/live.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+			if videoPolls.Add(1) == 2 {
+				close(videoRecorded)
+			}
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n"))
 		})
 		mux.HandleFunc("/v/seg0.ts", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(vsegs[0])
-			select {
-			case <-videoDone:
-			default:
-				close(videoDone)
-			}
 		})
 		mux.HandleFunc("/a/live.m3u8", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nseg0.ts\n"))
 		})
 		mux.HandleFunc("/a/seg0.ts", func(w http.ResponseWriter, _ *http.Request) {
-			<-videoDone
-			time.Sleep(50 * time.Millisecond)
+			<-videoRecorded
 			w.WriteHeader(http.StatusForbidden)
 		})
 		srv := httptest.NewServer(mux)

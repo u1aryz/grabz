@@ -14,8 +14,7 @@ import (
 	"github.com/u1aryz/grabz/internal/httpx"
 )
 
-// decrypt decrypts data in place with AES-128-CBC and removes PKCS#7 padding.
-func decrypt(data, key []byte, iv [16]byte) ([]byte, error) {
+func decryptInPlace(data, key []byte, iv [16]byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -33,8 +32,6 @@ func decrypt(data, key []byte, iv [16]byte) ([]byte, error) {
 
 const defaultMaxCachedKeys = 64
 
-// keyCache fetches each key URI once and bounds its map size for long-running live
-// streams that rotate key URIs.
 type keyCache struct {
 	c     *httpx.Client
 	mu    sync.Mutex

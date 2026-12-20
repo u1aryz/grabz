@@ -166,20 +166,20 @@ func TestDecryptRoundTripAndErrors(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, 16)
 	iv := [16]byte{1}
 	plain := []byte("hello transport stream")
-	got, err := decrypt(encrypt(t, plain, key, iv), key, iv)
+	got, err := decryptInPlace(encrypt(t, plain, key, iv), key, iv)
 	if err != nil || !bytes.Equal(got, plain) {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	if _, err := decrypt([]byte("short"), key, iv); err == nil {
+	if _, err := decryptInPlace([]byte("short"), key, iv); err == nil {
 		t.Error("non-block-multiple must fail")
 	}
-	if _, err := decrypt(encrypt(t, plain, key, iv), bytes.Repeat([]byte{8}, 16), iv); err == nil {
+	if _, err := decryptInPlace(encrypt(t, plain, key, iv), bytes.Repeat([]byte{8}, 16), iv); err == nil {
 		t.Error("wrong key must fail on padding")
 	}
 	block, _ := aes.NewCipher(key)
 	badPad := append([]byte("0123456789abc"), 1, 2, 3)
 	cipher.NewCBCEncrypter(block, iv[:]).CryptBlocks(badPad, badPad)
-	if _, err := decrypt(badPad, key, iv); err == nil {
+	if _, err := decryptInPlace(badPad, key, iv); err == nil {
 		t.Error("padding bytes that differ from the pad length must fail")
 	}
 }
@@ -218,10 +218,6 @@ func TestDownloadDecryptsDerivedIVAndFetchesKeyOnce(t *testing.T) {
 }
 
 func TestDownloadRejectsOversizedSegmentWithoutReadingItAll(t *testing.T) {
-	prev := maxSegmentSize
-	maxSegmentSize = 1024
-	t.Cleanup(func() { maxSegmentSize = prev })
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		chunk := make([]byte, 4096)
 		for r.Context().Err() == nil {
@@ -234,7 +230,7 @@ func TestDownloadRejectsOversizedSegmentWithoutReadingItAll(t *testing.T) {
 	m := &Media{Segments: []Segment{{URL: srv.URL + "/s"}}}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	err := Download(ctx, testClient(), m, &bytes.Buffer{}, DownloadOptions{Limiter: NewLimiter(1), Track: &countTrack{}})
+	err := Download(ctx, testClient(), m, &bytes.Buffer{}, DownloadOptions{Limiter: NewLimiter(1), Track: &countTrack{}, MaxSegmentSize: 1024})
 	if err == nil || !strings.Contains(err.Error(), "larger than 1024 bytes") {
 		t.Fatalf("err=%v, want a segment size error before the deadline", err)
 	}

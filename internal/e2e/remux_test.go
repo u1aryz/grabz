@@ -561,7 +561,7 @@ func TestFirstSIGINTStopsEndlistRecordingRemux(t *testing.T) {
 	pidFile := filepath.Join(dir, "pid")
 	fake := filepath.Join(dir, "ffmpeg")
 	script := "#!/bin/sh\necho $$ > '" + pidFile + ".tmp'\nmv '" + pidFile + ".tmp' '" + pidFile + "'\nexec sleep 2\n"
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil { //nolint:gosec // test fixture must be executable
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	segs := fakeSegments(4)

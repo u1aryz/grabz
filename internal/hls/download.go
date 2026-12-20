@@ -13,8 +13,7 @@ import (
 	"github.com/u1aryz/grabz/internal/progress"
 )
 
-// maxSegmentSize bounds a single buffered segment or init section.
-var maxSegmentSize int64 = 512 << 20
+const defaultMaxSegmentSize int64 = 512 << 20
 
 // DownloadOptions configures Download.
 type DownloadOptions struct {
@@ -22,6 +21,8 @@ type DownloadOptions struct {
 	// Share one across tracks that download together.
 	Limiter *Limiter
 	Track   progress.Track
+	// MaxSegmentSize overrides the default 512 MiB cap per buffered segment when positive.
+	MaxSegmentSize int64
 }
 
 // slot is one segment's result. Its Limiter slot is held until the segment is written.
@@ -34,7 +35,7 @@ type slot struct {
 // Download fetches m's segments concurrently and writes them to w in playlist order.
 // An fMP4 init section is written before the first segment that uses it.
 func Download(ctx context.Context, c *httpx.Client, m *Media, w io.Writer, opt DownloadOptions) error {
-	f := &fetcher{c: c, keys: newKeyCache(c), track: opt.Track}
+	f := &fetcher{c: c, keys: newKeyCache(c), track: opt.Track, maxSize: opt.MaxSegmentSize}
 	parentCtx := ctx
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
@@ -101,9 +102,17 @@ func Download(ctx context.Context, c *httpx.Client, m *Media, w io.Writer, opt D
 }
 
 type fetcher struct {
-	c     *httpx.Client
-	keys  *keyCache
-	track progress.Track
+	c       *httpx.Client
+	keys    *keyCache
+	track   progress.Track
+	maxSize int64
+}
+
+func (f *fetcher) maxSegmentSize() int64 {
+	if f.maxSize > 0 {
+		return f.maxSize
+	}
+	return defaultMaxSegmentSize
 }
 
 // segment fetches seg's media data and drops an image that disguises a TS segment
@@ -122,8 +131,9 @@ func (f *fetcher) segment(ctx context.Context, seg Segment) ([]byte, error) {
 
 // blob fetches one resource (optionally a byte range) and decrypts it when key is set.
 func (f *fetcher) blob(ctx context.Context, url string, rng *ByteRange, key *Key, seq uint64) ([]byte, error) {
-	if rng != nil && rng.Length > maxSegmentSize {
-		return nil, fmt.Errorf("segment %s larger than %d bytes", url, maxSegmentSize)
+	limit := f.maxSegmentSize()
+	if rng != nil && rng.Length > limit {
+		return nil, fmt.Errorf("segment %s larger than %d bytes", url, limit)
 	}
 	var hdr http.Header
 	if rng != nil {
@@ -135,12 +145,12 @@ func (f *fetcher) blob(ctx context.Context, url string, rng *ByteRange, key *Key
 		if err != nil {
 			return err
 		}
-		cr := &countingReader{r: io.LimitReader(body, maxSegmentSize+1), track: f.track}
+		cr := &countingReader{r: io.LimitReader(body, limit+1), track: f.track}
 		b, err := io.ReadAll(cr)
 		switch {
 		case err != nil:
-		case int64(len(b)) > maxSegmentSize:
-			err = fmt.Errorf("segment %s larger than %d bytes", url, maxSegmentSize)
+		case int64(len(b)) > limit:
+			err = fmt.Errorf("segment %s larger than %d bytes", url, limit)
 		case len(b) == 0:
 			err = httpx.Retryable(errors.New("empty response body"))
 		case rng != nil && int64(len(b)) != rng.Length:
@@ -163,7 +173,7 @@ func (f *fetcher) blob(ctx context.Context, url string, rng *ByteRange, key *Key
 	if err != nil {
 		return nil, err
 	}
-	plain, err := decrypt(data, k, key.IVFor(seq))
+	plain, err := decryptInPlace(data, k, key.IVFor(seq))
 	if err != nil {
 		return nil, fmt.Errorf("decrypt %s: %w", url, err)
 	}
