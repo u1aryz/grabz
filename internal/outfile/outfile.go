@@ -81,11 +81,17 @@ func DefaultStem(rawURL string, now time.Time) string {
 	if u, err := url.Parse(rawURL); err == nil {
 		base := path.Base(u.Path)
 		stem := strings.TrimSuffix(base, path.Ext(base))
-		if stem != "" && stem != "." && stem != ".." && !strings.ContainsFunc(stem, invalidNameRune) && !reservedOnWindows(stem) {
+		if validNamePart(stem) && !reservedOnWindows(stem) {
 			return stem
 		}
 	}
 	return "grabz-" + now.Format("20060102-150405")
+}
+
+func validNamePart(s string) bool {
+	return s != "" && s != "." && s != ".." &&
+		!strings.ContainsFunc(s, invalidNameRune) &&
+		!strings.HasSuffix(s, " ") && !strings.HasSuffix(s, ".")
 }
 
 func invalidNameRune(r rune) bool {
@@ -127,7 +133,7 @@ var contentTypeExt = map[string]string{
 // DirectExt returns the extension for a direct download: URL extension, then Content-Type mapping, else "".
 func DirectExt(rawURL, contentType string) string {
 	if u, err := url.Parse(rawURL); err == nil {
-		if ext := path.Ext(u.Path); ext != "" {
+		if ext := path.Ext(u.Path); validNamePart(ext) {
 			return ext
 		}
 	}

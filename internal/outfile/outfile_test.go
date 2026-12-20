@@ -108,6 +108,8 @@ func TestDefaultStem(t *testing.T) {
 		"https://h/a/CON%20.mp4":        "grabz-20260102-030405",
 		"https://h/a/COM1%20%20.ts":     "grabz-20260102-030405",
 		"https://h/a/NUL%20.tar.gz":     "grabz-20260102-030405",
+		"https://h/a/trailing%20":       "grabz-20260102-030405",
+		"https://h/a/....":              "grabz-20260102-030405",
 		"https://h/a/console.mp4":       "console",
 		"https://h/a/com10.mp4":         "com10",
 	} {
@@ -121,6 +123,11 @@ func TestDirectExt(t *testing.T) {
 	for _, c := range []struct{ url, ct, want string }{
 		{"https://h/a.mkv", "video/mp4", ".mkv"},
 		{"https://h/a", "video/mp4; charset=x", ".mp4"},
+		{"https://h/a.mp4%3Ftoken=1", "video/mp4", ".mp4"},
+		{"https://h/a.%5Csub%5Cevil", "", ""},
+		{"https://h/a.mp4%0A", "video/mp4", ".mp4"},
+		{"https://h/a.mp4%20", "video/mp4", ".mp4"},
+		{"https://h/a.", "video/mp4", ".mp4"},
 		{"https://h/a", "application/octet-stream", ""},
 		{"https://h/a", "", ""},
 	} {
