@@ -200,10 +200,10 @@ func (s *session) finalPath(ext string) string {
 // into final, otherwise it renames each into place. It then reports completion.
 //
 // A recording (a live stream, or an unknown-size download saved on SIGINT or after it
-// broke) cannot be fetched again: only a second signal stops its remux, and a failed or
-// stopped remux keeps its raw files.
+// broke) cannot be fetched again: a signal stops its remux (a second signal when the
+// first one started saving it), and a failed or stopped remux keeps its raw files.
 func (s *session) commit(ctx context.Context, final string, raws []*outfile.Target, recording bool) error {
-	if recording {
+	if recording && ctx.Err() != nil {
 		ctx = s.finish
 	}
 	outputs := make([]string, 0, len(raws))
