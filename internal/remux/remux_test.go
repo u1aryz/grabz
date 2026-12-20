@@ -21,15 +21,21 @@ func TestArgs(t *testing.T) {
 			"one input mp4",
 			[]string{"a.part"},
 			"o.part.mp4",
-			[]string{"-i", "a.part", "-c", "copy", "-movflags", "+faststart", "o.part.mp4"},
+			[]string{"-i", "file:a.part", "-c", "copy", "-movflags", "+faststart", "file:o.part.mp4"},
 		},
-		{"one input mkv", []string{"a.part"}, "o.part.mkv", []string{"-i", "a.part", "-c", "copy", "o.part.mkv"}},
-		{"mov uppercase", []string{"a"}, "o.part.MOV", []string{"-i", "a", "-c", "copy", "-movflags", "+faststart", "o.part.MOV"}},
+		{"one input mkv", []string{"a.part"}, "o.part.mkv", []string{"-i", "file:a.part", "-c", "copy", "file:o.part.mkv"}},
+		{"mov uppercase", []string{"a"}, "o.part.MOV", []string{"-i", "file:a", "-c", "copy", "-movflags", "+faststart", "file:o.part.MOV"}},
+		{
+			"leading dash and colon",
+			[]string{"-clip.mp4.part"},
+			"12:30.part.mp4",
+			[]string{"-i", "file:-clip.mp4.part", "-c", "copy", "-movflags", "+faststart", "file:12:30.part.mp4"},
+		},
 		{
 			"two inputs",
 			[]string{"v", "a"},
 			"o.part.mp4",
-			[]string{"-i", "v", "-i", "a", "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "o.part.mp4"},
+			[]string{"-i", "file:v", "-i", "file:a", "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "file:o.part.mp4"},
 		},
 	}
 	for _, tc := range cases {
@@ -86,7 +92,7 @@ func TestRunReplacesASymlinkAtThePartPath(t *testing.T) {
 	}
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "ffmpeg")
-	script := "#!/bin/sh\nfor last; do :; done\necho remuxed > \"$last\"\n"
+	script := "#!/bin/sh\nfor last; do :; done\necho remuxed > \"${last#file:}\"\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil { //nolint:gosec // test fixture must be executable
 		t.Fatal(err)
 	}
@@ -115,7 +121,7 @@ func TestRunFailureCarriesStderrAndLeavesNoPart(t *testing.T) {
 	}
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "ffmpeg")
-	script := "#!/bin/sh\nfor last; do :; done\n: > \"$last\"\necho boom >&2\nexit 1\n"
+	script := "#!/bin/sh\nfor last; do :; done\n: > \"${last#file:}\"\necho boom >&2\nexit 1\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil { //nolint:gosec // test fixture must be executable
 		t.Fatal(err)
 	}

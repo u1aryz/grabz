@@ -420,6 +420,51 @@ func keptPart(t *testing.T, res result, out, part string) []byte {
 	return readFile(t, part)
 }
 
+func TestRemuxHandlesLeadingDashAndColonFilenames(t *testing.T) {
+	ffmpeg, ffprobe := ffmpegTools(t)
+	dir := t.TempDir()
+	genHLS(t, ffmpeg, dir, "both", 440)
+	if err := os.Link(filepath.Join(dir, "index.m3u8"), filepath.Join(dir, "-clip.m3u8")); err != nil {
+		b := readFile(t, filepath.Join(dir, "index.m3u8"))
+		if err := os.WriteFile(filepath.Join(dir, "-clip.m3u8"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer srv.Close()
+
+	runIn := func(workDir string, args ...string) result {
+		cmd := exec.CommandContext(t.Context(), binary, args...)
+		cmd.Dir = workDir
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		return result{out.String(), errb.String(), exitCode(t, err)}
+	}
+
+	dashDir := t.TempDir()
+	res := runIn(dashDir, "--remux", srv.URL+"/-clip.m3u8")
+	if res.code != 0 {
+		t.Fatalf("leading dash: code=%d stderr=%s", res.code, res.stderr)
+	}
+	if got := streamTypes(t, ffprobe, filepath.Join(dashDir, "-clip.mp4")); got != "audio,video" {
+		t.Fatalf("leading dash streams = %q", got)
+	}
+	noLeftovers(t, dashDir)
+
+	if runtime.GOOS != "windows" {
+		colonDir := t.TempDir()
+		res = runIn(colonDir, "--remux", "-o", "12:30.mp4", srv.URL+"/index.m3u8")
+		if res.code != 0 {
+			t.Fatalf("colon: code=%d stderr=%s", res.code, res.stderr)
+		}
+		if got := streamTypes(t, ffprobe, filepath.Join(colonDir, "12:30.mp4")); got != "audio,video" {
+			t.Fatalf("colon streams = %q", got)
+		}
+		noLeftovers(t, colonDir)
+	}
+}
+
 func TestRemuxFailureKeepsLiveRecording(t *testing.T) {
 	fake := failingFFmpeg(t)
 	t.Parallel()

@@ -67,7 +67,7 @@ func PartPath(final string) string {
 func Args(inputs []string, output string) []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
 	for _, in := range inputs {
-		args = append(args, "-i", in)
+		args = append(args, "-i", "file:"+in)
 	}
 	if len(inputs) == 2 {
 		args = append(args, "-map", "0:v", "-map", "1:a")
@@ -76,7 +76,7 @@ func Args(inputs []string, output string) []string {
 	if slices.Contains(faststartExts, strings.ToLower(filepath.Ext(output))) {
 		args = append(args, "-movflags", "+faststart")
 	}
-	return append(args, output)
+	return append(args, "file:"+output)
 }
 
 // Run remuxes inputs into final through PartPath(final). ffmpeg's stderr is returned
