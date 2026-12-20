@@ -20,6 +20,9 @@ func PickAudio(rs []Rendition, lang string) *Rendition {
 		return nil
 	}
 	if lang != "" {
+		if r := pick(func(r Rendition) bool { return strings.EqualFold(r.Language, lang) }); r != nil {
+			return r
+		}
 		if r := pick(func(r Rendition) bool { return r.MatchesLang(lang) }); r != nil {
 			return r
 		}

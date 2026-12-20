@@ -4,6 +4,7 @@ import "testing"
 
 func TestPickAudio(t *testing.T) {
 	en := Rendition{Name: "en", Language: "en-US"}
+	enGB := Rendition{Name: "en-gb", Language: "en-GB"}
 	ja := Rendition{Name: "ja", Language: "ja", Autoselect: true}
 	fr := Rendition{Name: "fr", Language: "fr", Default: true, Autoselect: true}
 	for _, tc := range []struct {
@@ -14,6 +15,7 @@ func TestPickAudio(t *testing.T) {
 	}{
 		{"language wins over default", []Rendition{en, ja, fr}, "ja", "ja"},
 		{"language ignores case and region", []Rendition{ja, en, fr}, "EN", "en"},
+		{"exact region wins over earlier primary match", []Rendition{en, enGB}, "en-GB", "en-gb"},
 		{"region request matches primary", []Rendition{ja, en}, "en-GB", "en"},
 		{"default without language", []Rendition{en, ja, fr}, "", "fr"},
 		{"unknown language falls back to default", []Rendition{en, ja, fr}, "de", "fr"},
