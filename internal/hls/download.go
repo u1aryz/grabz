@@ -35,6 +35,9 @@ type slot struct {
 // An fMP4 init section is written before the first segment that uses it.
 func Download(ctx context.Context, c *httpx.Client, m *Media, w io.Writer, opt DownloadOptions) error {
 	f := &fetcher{c: c, keys: newKeyCache(c), track: opt.Track}
+	parentCtx := ctx
+	ctx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
 	g, ctx := errgroup.WithContext(ctx)
 	order := make(chan *slot, opt.Limiter.Size())
 
@@ -43,7 +46,7 @@ func Download(ctx context.Context, c *httpx.Client, m *Media, w io.Writer, opt D
 		var prev *Init
 		for _, seg := range m.Segments {
 			if err := opt.Limiter.Acquire(ctx); err != nil {
-				return err
+				return nil
 			}
 			s := &slot{done: make(chan struct{})}
 			var init *Init
@@ -61,34 +64,38 @@ func Download(ctx context.Context, c *httpx.Client, m *Media, w io.Writer, opt D
 				}
 				return nil
 			})
-			select {
-			case order <- s:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+			order <- s
 		}
 		return nil
 	})
 
 	g.Go(func() error {
+		var writeErr error
 		for s := range order {
-			select {
-			case <-s.done:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			if s.err != nil {
-				return s.err
-			}
-			for _, b := range [][]byte{s.init, s.data} {
-				if _, err := w.Write(b); err != nil {
-					return err
+			<-s.done
+			if writeErr == nil {
+				if s.err != nil {
+					writeErr = s.err
+					cancel()
+				} else {
+					for _, b := range [][]byte{s.init, s.data} {
+						if _, err := w.Write(b); err != nil {
+							writeErr = err
+							cancel()
+							break
+						}
+					}
+					if writeErr == nil {
+						opt.Track.SegmentDone()
+					}
 				}
 			}
 			opt.Limiter.Release()
-			opt.Track.SegmentDone()
 		}
-		return nil
+		if writeErr != nil {
+			return writeErr
+		}
+		return parentCtx.Err()
 	})
 	return g.Wait()
 }

@@ -131,11 +131,22 @@ func TestDownloadFailureStops(t *testing.T) {
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer srv.Close()
+	lim := NewLimiter(2)
 	m := &Media{Segments: []Segment{{URL: srv.URL + "/a"}, {URL: srv.URL + "/bad"}, {URL: srv.URL + "/c"}}}
-	err := Download(context.Background(), testClient(), m, &bytes.Buffer{}, DownloadOptions{Limiter: NewLimiter(2), Track: &countTrack{}})
+	err := Download(context.Background(), testClient(), m, &bytes.Buffer{}, DownloadOptions{Limiter: lim, Track: &countTrack{}})
 	var he *httpx.Error
 	if err == nil || !errors.As(err, &he) || he.Status != 403 {
 		t.Fatalf("err = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for i := range lim.Size() {
+		if err := lim.Acquire(ctx); err != nil {
+			t.Fatalf("limiter slot %d leaked after Download error: %v", i, err)
+		}
+	}
+	for range lim.Size() {
+		lim.Release()
 	}
 }
 
