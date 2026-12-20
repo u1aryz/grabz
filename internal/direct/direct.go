@@ -40,24 +40,28 @@ type Info struct {
 func Probe(ctx context.Context, c *httpx.Client, url string) (Info, error) {
 	info := Info{Size: progress.Unknown}
 	err := c.Fetch(ctx, url, http.Header{"Range": {"bytes=0-0"}}, func(resp *http.Response) error {
-		info.ContentType = resp.Header.Get("Content-Type")
-		if info.Validator = resp.Header.Get("ETag"); len(info.Validator) < 2 || !strings.HasPrefix(info.Validator, `"`) || !strings.HasSuffix(info.Validator, `"`) {
-			info.Validator = resp.Header.Get("Last-Modified")
+		cur := Info{
+			Size:        progress.Unknown,
+			ContentType: resp.Header.Get("Content-Type"),
+		}
+		if cur.Validator = resp.Header.Get("ETag"); len(cur.Validator) < 2 || !strings.HasPrefix(cur.Validator, `"`) || !strings.HasSuffix(cur.Validator, `"`) {
+			cur.Validator = resp.Header.Get("Last-Modified")
 		}
 		if resp.StatusCode == http.StatusPartialContent {
 			if _, _, total, ok := httpx.ParseContentRange(resp.Header.Get("Content-Range")); ok && total > 0 {
-				info.Size, info.Ranged = total, true
+				cur.Size, cur.Ranged = total, true
 			}
-		} else {
-			info.Size = resp.ContentLength
+		} else if resp.ContentLength >= 0 {
+			cur.Size = resp.ContentLength
 		}
 		head, err := io.ReadAll(io.LimitReader(resp.Body, sniffLen))
-		info.Head = head
-		return err
+		if err != nil {
+			return err
+		}
+		cur.Head = head
+		info = cur
+		return nil
 	})
-	if info.Size < 0 {
-		info.Size = progress.Unknown
-	}
 	return info, err
 }
 

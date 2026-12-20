@@ -81,6 +81,26 @@ func TestProbeUnknownLength(t *testing.T) {
 	}
 }
 
+func TestProbeResetsStateAcrossRetries(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			conn, buf, _ := w.(http.Hijacker).Hijack()
+			_, _ = fmt.Fprint(buf, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/1000\r\nContent-Length: 1\r\nETag: \"v1\"\r\n\r\n")
+			_ = buf.Flush()
+			_ = conn.Close()
+			return
+		}
+		w.(http.Flusher).Flush()
+		_, _ = w.Write([]byte("abc"))
+	}))
+	defer srv.Close()
+	info, err := Probe(context.Background(), client(), srv.URL)
+	if err != nil || info.Ranged || info.Size != progress.Unknown || info.Validator != "" || calls.Load() != 2 {
+		t.Fatalf("info=%+v calls=%d err=%v", info, calls.Load(), err)
+	}
+}
+
 func TestDownloadRangedMatchesAndUsesChunks(t *testing.T) {
 	data := testData(1<<20 + 123)
 	var ranges atomic.Int32
