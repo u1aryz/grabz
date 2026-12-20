@@ -91,6 +91,30 @@ func TestSelect(t *testing.T) {
 	}
 }
 
+func TestSelectSkipsAudioOnlyWhenVideoVariantsExist(t *testing.T) {
+	m := &Master{Variants: []Variant{
+		{Bandwidth: 64000, Codecs: "mp4a.40.2"},
+		{Bandwidth: 2500000, Width: 1920, Height: 1080},
+		{Bandwidth: 5000000, Width: 3840, Height: 2160},
+	}}
+	for _, tc := range []struct {
+		q    Quality
+		want int
+	}{
+		{Quality{Kind: QualityWorst}, 1},
+		{Quality{Kind: QualityHeight, Height: 720}, 1},
+		{Quality{Kind: QualityBest}, 2},
+	} {
+		if got, err := m.Select(tc.q); err != nil || got != tc.want {
+			t.Errorf("%+v: got %d, %v; want %d", tc.q, got, err, tc.want)
+		}
+	}
+	noRes := &Master{Variants: []Variant{{Bandwidth: 64000}, {Bandwidth: 128000}}}
+	if got, err := noRes.Select(Quality{Kind: QualityWorst}); err != nil || got != 0 {
+		t.Errorf("no-resolution worst: got %d, %v; want 0", got, err)
+	}
+}
+
 func TestSelectTieBreaksByResolution(t *testing.T) {
 	m := &Master{Variants: []Variant{{Bandwidth: 1000, Width: 640, Height: 360}, {Bandwidth: 1000, Width: 1280, Height: 720}}}
 	if i, _ := m.Select(Quality{Kind: QualityBest}); i != 1 {
