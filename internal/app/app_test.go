@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/u1aryz/grabz/internal/direct"
+	"github.com/u1aryz/grabz/internal/httpx"
 	"github.com/u1aryz/grabz/internal/progress"
 )
 
@@ -132,6 +134,61 @@ func TestExistingOutputFailsBeforeNetwork(t *testing.T) {
 	err := Run(context.Background(), opts("http://127.0.0.1:1/v.mp4", out), &bytes.Buffer{}, &bytes.Buffer{})
 	if code, _ := Classify(err); code != ExitUsage {
 		t.Fatalf("err=%v code=%d", err, code)
+	}
+}
+
+type cancelAtEndReporter struct {
+	progress.Reporter
+	target int64
+	cancel context.CancelFunc
+}
+
+func (r *cancelAtEndReporter) Track(name string, totalBytes int64, totalSegments int) progress.Track {
+	return &cancelAtEndTrack{Track: r.Reporter.Track(name, totalBytes, totalSegments), target: r.target, cancel: r.cancel}
+}
+
+type cancelAtEndTrack struct {
+	progress.Track
+	target int64
+	got    int64
+	cancel context.CancelFunc
+}
+
+func (tr *cancelAtEndTrack) AddBytes(n int64) {
+	tr.Track.AddBytes(n)
+	tr.got += n
+	if tr.got >= tr.target {
+		tr.cancel()
+	}
+}
+
+func TestLateCancelOnKnownSizeDirectDownloadIsInterrupted(t *testing.T) {
+	const body = "hello"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "5")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "known.bin")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	o := opts(srv.URL+"/known.bin", out)
+	s := &session{
+		opts:   o,
+		client: httpx.New(httpx.Config{Retries: 0, Timeout: o.Timeout}),
+		rep:    &cancelAtEndReporter{Reporter: progress.New(progress.ModeNone, &bytes.Buffer{}, &bytes.Buffer{}), target: int64(len(body)), cancel: cancel},
+		stdout: &bytes.Buffer{},
+		finish: context.Background(),
+	}
+	err := s.downloadDirect(ctx, direct.Info{Size: int64(len(body))})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v, want context.Canceled", err)
+	}
+	for _, p := range []string{out, out + ".part"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s still exists", p)
+		}
 	}
 }
 

@@ -162,7 +162,11 @@ func (s *session) downloadDirect(ctx context.Context, info direct.Info) error {
 	if err != nil {
 		return err
 	}
-	saving := lost != nil || ctx.Err() != nil
+	unknownSize := info.Size == progress.Unknown
+	if !unknownSize && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	saving := lost != nil || (unknownSize && ctx.Err() != nil)
 	switch {
 	case lost != nil:
 		rep.Warn(fmt.Sprintf("the stream broke (%v); saving the %d bytes downloaded so far", lost, n))
