@@ -60,7 +60,7 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestHeaderValueWithCommaIsAccepted(t *testing.T) {
-	_, _, errOut := run("-H", "Accept-Language: ja,en-US;q=0.9,en;q=0.8", "http://127.0.0.1:1/v.mp4")
+	_, _, errOut := run("--retries", "0", "-H", "Accept-Language: ja,en-US;q=0.9,en;q=0.8", "http://127.0.0.1:1/v.mp4")
 	if strings.Contains(errOut, "invalid header") {
 		t.Fatalf("stderr=%q", errOut)
 	}
