@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -301,5 +302,49 @@ func TestRecordCountsOnlyRealSegmentsAsLost(t *testing.T) {
 	}
 	if len(warns) != 1 || !strings.Contains(warns[0], "1 segment") {
 		t.Fatalf("warnings = %v, want one about 1 segment", warns)
+	}
+}
+
+func TestRecordReloadsOriginalURLAfterRedirect(t *testing.T) {
+	var entryHits, edge1Hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/entry.m3u8":
+			if entryHits.Add(1) == 1 {
+				http.Redirect(w, r, "/edge1/live.m3u8", http.StatusFound)
+			} else {
+				http.Redirect(w, r, "/edge2/live.m3u8", http.StatusFound)
+			}
+		case "/edge1/live.m3u8":
+			if edge1Hits.Add(1) > 1 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1,\nseg0.ts\n"))
+		case "/edge2/live.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1,\nseg0.ts\n#EXTINF:1,\nseg1.ts\n#EXT-X-ENDLIST\n"))
+		case "/edge1/seg0.ts":
+			_, _ = w.Write([]byte("S0"))
+		case "/edge2/seg1.ts":
+			_, _ = w.Write([]byte("S1"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := testClient()
+	m, err := LoadMedia(t.Context(), c, srv.URL+"/entry.m3u8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	n, err := Record(t.Context(), c, m, &out, LiveOptions{
+		Limiter: NewLimiter(1),
+		Track:   &countTrack{},
+		Wait:    func(context.Context, time.Duration) error { return nil },
+	})
+	if err != nil || n != 2 || out.String() != "S0S1" {
+		t.Fatalf("n=%d out=%q err=%v", n, out.String(), err)
 	}
 }

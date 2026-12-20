@@ -20,7 +20,8 @@ import (
 )
 
 // Load fetches and parses the playlist at rawURL. Relative URIs resolve against the
-// URL the server finally answered from, after redirects.
+// URL the server finally answered from, after redirects, while a media playlist keeps
+// rawURL so live reloads follow redirects again when edge tokens expire.
 func Load(ctx context.Context, c *httpx.Client, rawURL string) (Parsed, error) {
 	var body []byte
 	final := rawURL
@@ -33,7 +34,11 @@ func Load(ctx context.Context, c *httpx.Client, rawURL string) (Parsed, error) {
 	if err != nil {
 		return Parsed{}, err
 	}
-	return Parse(body, final)
+	p, err := Parse(body, final)
+	if err == nil && p.Media != nil {
+		p.Media.URL = rawURL
+	}
+	return p, err
 }
 
 // LoadMedia is Load for a URL that must be a media playlist.
