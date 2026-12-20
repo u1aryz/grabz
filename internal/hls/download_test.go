@@ -406,11 +406,32 @@ func tinyImages(t *testing.T) map[string][]byte {
 	return out
 }
 
-// fakeTS returns four TS packets: each is the sync byte followed by fill.
+// bmp24 returns a w*h 24-bit uncompressed BMP whose pixel bytes are filled with fill.
+func bmp24(w, h int, fill byte) []byte {
+	stride := ((w*24 + 31) / 32) * 4
+	pix := stride * h
+	b := make([]byte, 54+pix)
+	copy(b, "BM")
+	binary.LittleEndian.PutUint32(b[2:], uint32(len(b)))
+	binary.LittleEndian.PutUint32(b[10:], 54)
+	binary.LittleEndian.PutUint32(b[14:], 40)
+	binary.LittleEndian.PutUint32(b[18:], uint32(w))
+	binary.LittleEndian.PutUint32(b[22:], uint32(h))
+	binary.LittleEndian.PutUint16(b[26:], 1)
+	binary.LittleEndian.PutUint16(b[28:], 24)
+	binary.LittleEndian.PutUint32(b[34:], uint32(pix))
+	for i := 54; i < len(b); i++ {
+		b[i] = fill
+	}
+	return b
+}
+
+// fakeTS returns four MPEG-TS packets with a valid 4-byte header followed by fill.
 func fakeTS(fill byte) []byte {
 	var b []byte
 	for range 4 {
-		b = append(append(b, 0x47), bytes.Repeat([]byte{fill}, 187)...)
+		b = append(b, 0x47, 0x00, 0x00, 0x10)
+		b = append(b, bytes.Repeat([]byte{fill}, tsPacketSize-4)...)
 	}
 	return b
 }
@@ -451,19 +472,33 @@ func downloadBodies(t *testing.T, key []byte, bodies ...[]byte) []byte {
 
 func TestDownloadDropsAnImageThatDisguisesATSSegment(t *testing.T) {
 	images := tinyImages(t)
+	bmpWithFalseTS := bmp24(32, 32, 0x01)
+	for i := range 3 {
+		copy(bmpWithFalseTS[100+i*tsPacketSize:], []byte{0x47, 0x00, 0x00, 0x10})
+	}
+	bmpTotalSize := func(ts []byte) []byte {
+		b := slices.Concat(bmp24(32, 32, 0x02), ts)
+		binary.LittleEndian.PutUint32(b[2:], uint32(len(b)))
+		return b
+	}
 	want := slices.Concat(fakeTS(1), fakeTS(2))
 	for _, tc := range []struct {
-		name     string
-		img, key []byte
+		name   string
+		s0, s1 []byte
+		key    []byte
 	}{
-		{"bmp", images["bmp"], nil},
-		{"png", images["png"], nil},
-		{"jpeg", images["jpeg"], nil},
-		{"gif", images["gif"], nil},
-		{"bmp aes-128", images["bmp"], bytes.Repeat([]byte{3}, 16)},
+		{"bmp", slices.Concat(images["bmp"], fakeTS(1)), slices.Concat(images["bmp"], fakeTS(2)), nil},
+		{"png", slices.Concat(images["png"], fakeTS(1)), slices.Concat(images["png"], fakeTS(2)), nil},
+		{"jpeg", slices.Concat(images["jpeg"], fakeTS(1)), slices.Concat(images["jpeg"], fakeTS(2)), nil},
+		{"gif", slices.Concat(images["gif"], fakeTS(1)), slices.Concat(images["gif"], fakeTS(2)), nil},
+		{"bmp aes-128", slices.Concat(images["bmp"], fakeTS(1)), slices.Concat(images["bmp"], fakeTS(2)), bytes.Repeat([]byte{3}, 16)},
+		{"bmp with false sync inside", slices.Concat(bmpWithFalseTS, fakeTS(1)), slices.Concat(bmpWithFalseTS, fakeTS(2)), nil},
+		{"bmp with total file size", bmpTotalSize(fakeTS(1)), bmpTotalSize(fakeTS(2)), nil},
+		{"png with padding before ts", slices.Concat(images["png"], []byte{0, 0, 0, 0}, fakeTS(1)), slices.Concat(images["png"], []byte{0, 0, 0, 0}, fakeTS(2)), nil},
+		{"truncated png signature", slices.Concat([]byte("\x89PNG\r\n\x1a\n"), fakeTS(1)), slices.Concat([]byte("\x89PNG\r\n\x1a\n"), fakeTS(2)), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := downloadBodies(t, tc.key, slices.Concat(tc.img, fakeTS(1)), slices.Concat(tc.img, fakeTS(2)))
+			got := downloadBodies(t, tc.key, tc.s0, tc.s1)
 			if !bytes.Equal(got, want) {
 				t.Fatalf("got %d bytes starting % x, want the %d TS bytes", len(got), got[:min(8, len(got))], len(want))
 			}
@@ -472,13 +507,73 @@ func TestDownloadDropsAnImageThatDisguisesATSSegment(t *testing.T) {
 }
 
 func TestDownloadKeepsSegmentsThatAreNotDisguisedTS(t *testing.T) {
-	for name, body := range map[string][]byte{
-		"plain TS":           fakeTS(1),
-		"image alone":        bmp1x1(),
-		"image without a TS": slices.Concat(bmp1x1(), bytes.Repeat([]byte{1}, 4*tsPacketSize)),
-	} {
-		if got := downloadBodies(t, nil, body); !bytes.Equal(got, body) {
-			t.Errorf("%s: got %d bytes starting % x, want the %d bytes unchanged", name, len(got), got[:min(8, len(got))], len(body))
+	images := tinyImages(t)
+
+	nonTSOneSyncNearTail := bytes.Repeat([]byte{0x01}, 1000)
+	copy(nonTSOneSyncNearTail[len(nonTSOneSyncNearTail)-250:], []byte{0x47, 0x00, 0x00, 0x10})
+
+	nonTSTwoSyncsNearTail := bytes.Repeat([]byte{0x01}, 1000)
+	copy(nonTSTwoSyncsNearTail[len(nonTSTwoSyncsNearTail)-450:], []byte{0x47, 0x00, 0x00, 0x10})
+	copy(nonTSTwoSyncsNearTail[len(nonTSTwoSyncsNearTail)-450+tsPacketSize:], []byte{0x47, 0x00, 0x00, 0x10})
+
+	nonTSThreeSyncsThenGarbage := slices.Concat(
+		images["png"],
+		fakeTS(1)[:3*tsPacketSize],
+		bytes.Repeat([]byte{0x02}, 500),
+	)
+
+	var largeJPEG bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := range 64 {
+		for x := range 64 {
+			img.SetRGBA(x, y, color.RGBA{R: uint8(x * 4), G: uint8(y * 4), B: uint8((x + y) * 2), A: 255})
 		}
+	}
+	if err := jpeg.Encode(&largeJPEG, img, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, body := range map[string][]byte{
+		"plain TS":                          fakeTS(1),
+		"image alone":                       bmp1x1(),
+		"large 0x47-filled bmp alone":       bmp24(32, 32, 0x47),
+		"large jpeg alone":                  largeJPEG.Bytes(),
+		"image without a TS":                slices.Concat(bmp1x1(), bytes.Repeat([]byte{1}, 4*tsPacketSize)),
+		"non-bmp starting with BM":          slices.Concat([]byte("BM\x00\x00\x00\x00\x01\x02\x03\x04"), fakeTS(1)),
+		"image plus non-TS 1 sync near end": slices.Concat(bmp1x1(), nonTSOneSyncNearTail),
+		"image plus non-TS 2 sync near end": slices.Concat(images["png"], nonTSTwoSyncsNearTail),
+		"image plus 3 syncs then non-TS":    nonTSThreeSyncsThenGarbage,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := downloadBodies(t, nil, body); !bytes.Equal(got, body) {
+				t.Errorf("got %d bytes starting % x, want the %d bytes unchanged", len(got), got[:min(8, len(got))], len(body))
+			}
+		})
+	}
+}
+
+func TestDownloadKeepsFMP4SegmentsUnchanged(t *testing.T) {
+	initData := []byte("ftyp-init")
+	segData := slices.Concat(bmp1x1(), fakeTS(1))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/init" {
+			_, _ = w.Write(initData)
+			return
+		}
+		_, _ = w.Write(segData)
+	}))
+	defer srv.Close()
+	init := &Init{URL: srv.URL + "/init"}
+	m := &Media{
+		Container: ContainerFMP4,
+		Segments:  []Segment{{URL: srv.URL + "/s0", Init: init, Seq: 0}},
+	}
+	var out bytes.Buffer
+	if err := Download(t.Context(), testClient(), m, &out, DownloadOptions{Limiter: NewLimiter(1), Track: &countTrack{}}); err != nil {
+		t.Fatal(err)
+	}
+	want := slices.Concat(initData, segData)
+	if !bytes.Equal(out.Bytes(), want) {
+		t.Fatalf("got %d bytes, want %d bytes unchanged", out.Len(), len(want))
 	}
 }

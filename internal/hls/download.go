@@ -96,11 +96,16 @@ type fetcher struct {
 	track progress.Track
 }
 
-// segment fetches seg's media data and drops an image that disguises it (see stripImagePrefix).
+// segment fetches seg's media data and drops an image that disguises a TS segment
+// (see stripImagePrefix). fMP4 segments (those with an EXT-X-MAP init section) are
+// returned unchanged.
 func (f *fetcher) segment(ctx context.Context, seg Segment) ([]byte, error) {
 	b, err := f.blob(ctx, seg.URL, seg.Range, seg.Key, seg.Seq)
 	if err != nil {
 		return nil, err
+	}
+	if seg.Init != nil {
+		return b, nil
 	}
 	return stripImagePrefix(b), nil
 }
