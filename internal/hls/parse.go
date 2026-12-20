@@ -128,11 +128,12 @@ func convertMedia(p *m3u8.MediaPlaylist, base *url.URL) (*Media, error) {
 		TargetDuration: time.Duration(p.TargetDuration) * time.Second, //nolint:gosec // seconds, far below the int64 range
 		Live:           !p.Closed,
 	}
-	keys, mp := p.Keys, p.Map
+	mp := p.Map
 	var curInit *Init
 	initDirty := mp != nil
+	var keys []m3u8.Key
 	var key *Key
-	keyDirty := len(keys) > 0
+	var keyDirty bool
 	for _, s := range p.Segments {
 		if s == nil {
 			continue

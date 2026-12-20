@@ -261,6 +261,27 @@ func TestUnsupportedEncryption(t *testing.T) {
 	}
 }
 
+func TestKeyAfterClearSegmentDoesNotEncryptEarlierSegments(t *testing.T) {
+	m := parseMedia(t, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2,\nclear.m4s\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\"\n#EXTINF:2,\nenc.m4s\n#EXT-X-ENDLIST\n")
+	if len(m.Segments) != 2 {
+		t.Fatalf("segments = %d, want 2", len(m.Segments))
+	}
+	if m.Segments[0].Key != nil {
+		t.Fatalf("clear segment got key %+v", m.Segments[0].Key)
+	}
+	if m.Segments[0].Init == nil || m.Segments[0].Init.Key != nil {
+		t.Fatalf("clear init got key %+v", m.Segments[0].Init)
+	}
+	if m.Segments[1].Key == nil || m.Segments[1].Key.URL != "https://host.example/v/k.bin" {
+		t.Fatalf("encrypted segment key = %+v", m.Segments[1].Key)
+	}
+
+	m2 := parseMedia(t, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\",IV=0x01\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2,\nenc.m4s\n#EXT-X-ENDLIST\n")
+	if m2.Segments[0].Key == nil || m2.Segments[0].Init == nil || m2.Segments[0].Init.Key == nil {
+		t.Fatalf("header key must still encrypt init and first segment: %+v", m2.Segments[0])
+	}
+}
+
 func TestIdentityKeyPreferredOverDRMKey(t *testing.T) {
 	m := parseMedia(t, `#EXTM3U
 #EXT-X-TARGETDURATION:2
