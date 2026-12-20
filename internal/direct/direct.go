@@ -97,7 +97,8 @@ type Options struct {
 // the bytes f holds. Every other error comes with n == 0.
 func Download(ctx context.Context, c *httpx.Client, url string, info Info, f *os.File, opt Options) (int64, error) {
 	if !info.Ranged {
-		return downloadStream(ctx, c, url, f, opt.Track, info.Size == progress.Unknown)
+		n, _, err := downloadStream(ctx, c, url, f, opt.Track, info.Size == progress.Unknown, nil)
+		return n, err
 	}
 	chunk := opt.ChunkSize
 	if chunk <= 0 {
@@ -109,10 +110,24 @@ func Download(ctx context.Context, c *httpx.Client, url string, info Info, f *os
 	return info.Size, nil
 }
 
-func downloadStream(ctx context.Context, c *httpx.Client, url string, f *os.File, track progress.Track, unknownSize bool) (int64, error) {
+// Stream downloads url in a single GET without a prior Probe. start is called once on the
+// first 2xx response with its Content-Length (or progress.Unknown).
+func Stream(ctx context.Context, c *httpx.Client, url string, f *os.File, start func(size int64) progress.Track) (n int64, unknownSize bool, err error) {
+	return downloadStream(ctx, c, url, f, nil, false, start)
+}
+
+func downloadStream(ctx context.Context, c *httpx.Client, url string, f *os.File, track progress.Track, unknownSize bool, start func(int64) progress.Track) (int64, bool, error) {
 	var w *countingWriter
 	var broken error
 	err := c.Fetch(ctx, url, nil, func(resp *http.Response) error {
+		if track == nil {
+			size := int64(progress.Unknown)
+			if resp.ContentLength >= 0 {
+				size = resp.ContentLength
+			}
+			unknownSize = size == progress.Unknown
+			track = start(size)
+		}
 		if err := f.Truncate(0); err != nil {
 			return err
 		}
@@ -128,16 +143,16 @@ func downloadStream(ctx context.Context, c *httpx.Client, url string, f *os.File
 		return err
 	})
 	if broken != nil {
-		return w.n, broken
+		return w.n, unknownSize, broken
 	}
 	if err != nil && (!unknownSize || ctx.Err() == nil) {
-		return 0, err
+		return 0, unknownSize, err
 	}
 	var n int64
 	if w != nil {
 		n = w.n
 	}
-	return n, nil
+	return n, unknownSize, nil
 }
 
 func downloadRanged(ctx context.Context, c *httpx.Client, url string, f *os.File, info Info, chunk int64, workers int, track progress.Track) error {

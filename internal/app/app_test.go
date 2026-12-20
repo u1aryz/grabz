@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,6 +129,30 @@ func TestMuxedDefaultAudioSkipsSeparateAudioTrack(t *testing.T) {
 	}
 }
 
+func TestDirectSingleConnectionWithOutputSkipsProbe(t *testing.T) {
+	data := []byte("single-use payload")
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) > 1 {
+			w.WriteHeader(http.StatusGone)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+
+	out := filepath.Join(t.TempDir(), "one.bin")
+	o := opts(srv.URL+"/token", out)
+	o.Type = KindDirect
+	o.Concurrency = 1
+	if err := Run(context.Background(), o, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, data) || hits.Load() != 1 {
+		t.Fatalf("hits=%d got=%q err=%v", hits.Load(), got, err)
+	}
+}
+
 func TestExistingOutputFailsBeforeNetwork(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "o.mp4")
 	_ = os.WriteFile(out, []byte("x"), 0o644)
@@ -181,7 +206,7 @@ func TestLateCancelOnKnownSizeDirectDownloadIsInterrupted(t *testing.T) {
 		stdout: &bytes.Buffer{},
 		finish: context.Background(),
 	}
-	err := s.downloadDirect(ctx, direct.Info{Size: int64(len(body))})
+	err := s.downloadDirect(ctx, direct.Info{Size: int64(len(body))}, true)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err=%v, want context.Canceled", err)
 	}

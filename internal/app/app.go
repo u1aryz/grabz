@@ -102,11 +102,13 @@ func run(ctx, finish context.Context, opts Options, rep progress.Reporter, stdou
 		kind = KindHLS
 	}
 	var info direct.Info
-	if kind != KindHLS {
+	probed := false
+	if kind != KindHLS && (opts.List || kind == KindAuto || opts.Concurrency > 1 || opts.Output == "") {
 		var err error
 		if info, err = direct.Probe(ctx, client, opts.URL); err != nil {
 			return err
 		}
+		probed = true
 		if kind == KindAuto {
 			isHLS, err := detectHLS(ctx, client, opts.URL, info)
 			if err != nil {
@@ -123,10 +125,10 @@ func run(ctx, finish context.Context, opts Options, rep progress.Reporter, stdou
 	if opts.List {
 		return Usagef("--list needs an HLS playlist, but %s is not one", opts.URL)
 	}
-	return s.downloadDirect(ctx, info)
+	return s.downloadDirect(ctx, info, probed)
 }
 
-func (s *session) downloadDirect(ctx context.Context, info direct.Info) error {
+func (s *session) downloadDirect(ctx context.Context, info direct.Info, probed bool) error {
 	opts, rep := s.opts, s.rep
 	final := s.finalPath(outfile.DirectExt(opts.URL, info.ContentType))
 	target, err := outfile.New(final, opts.Force)
@@ -135,23 +137,38 @@ func (s *session) downloadDirect(ctx context.Context, info direct.Info) error {
 	}
 	defer target.Cleanup()
 
-	concurrency := opts.Concurrency
-	if !info.Ranged && concurrency > 1 {
-		rep.Warn("server does not support Range requests; downloading with a single connection")
-		concurrency = 1
-	}
-
-	rep.Start(progress.Start{
-		URL: opts.URL, Kind: KindDirect.String(), Outputs: []string{target.Final},
-		TotalBytes: info.Size, TotalSegments: progress.Unknown,
-	})
-	track := rep.Track("", info.Size, progress.Unknown)
-
 	f, err := target.Create()
 	if err != nil {
 		return err
 	}
-	n, err := direct.Download(ctx, s.client, opts.URL, info, f, direct.Options{Concurrency: concurrency, Track: track})
+	startProgress := func(size int64) progress.Track {
+		rep.Start(progress.Start{
+			URL: opts.URL, Kind: KindDirect.String(), Outputs: []string{target.Final},
+			TotalBytes: size, TotalSegments: progress.Unknown,
+		})
+		return rep.Track("", size, progress.Unknown)
+	}
+
+	var (
+		n           int64
+		unknownSize bool
+		track       progress.Track
+	)
+	if probed {
+		concurrency := opts.Concurrency
+		if !info.Ranged && concurrency > 1 {
+			rep.Warn("server does not support Range requests; downloading with a single connection")
+			concurrency = 1
+		}
+		track = startProgress(info.Size)
+		unknownSize = info.Size == progress.Unknown
+		n, err = direct.Download(ctx, s.client, opts.URL, info, f, direct.Options{Concurrency: concurrency, Track: track})
+	} else {
+		n, unknownSize, err = direct.Stream(ctx, s.client, opts.URL, f, func(size int64) progress.Track {
+			track = startProgress(size)
+			return track
+		})
+	}
 	var lost error
 	if err != nil && n > 0 {
 		lost, err = err, nil
@@ -162,7 +179,6 @@ func (s *session) downloadDirect(ctx context.Context, info direct.Info) error {
 	if err != nil {
 		return err
 	}
-	unknownSize := info.Size == progress.Unknown
 	if !unknownSize && ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -175,7 +191,9 @@ func (s *session) downloadDirect(ctx context.Context, info direct.Info) error {
 	case saving:
 		rep.Warn(fmt.Sprintf("interrupted; saving the %d bytes downloaded so far", n))
 	}
-	track.Finish()
+	if track != nil {
+		track.Finish()
+	}
 	if err := s.commit(ctx, final, []*outfile.Target{target}, saving); err != nil {
 		return err
 	}
