@@ -93,12 +93,15 @@ func convertMaster(p *m3u8.MasterPlaylist, base *url.URL) (*Master, error) {
 		out := Variant{URL: u, Bandwidth: int(v.Bandwidth), Codecs: v.Codecs, FrameRate: v.FrameRate, AudioGroup: v.Audio}
 		out.Width, out.Height = parseResolution(v.Resolution)
 		for _, a := range v.Alternatives {
-			if a == nil || !strings.EqualFold(a.Type, "AUDIO") || a.URI == "" || a.GroupId != v.Audio {
+			if a == nil || !strings.EqualFold(a.Type, "AUDIO") || a.GroupId != v.Audio {
 				continue
 			}
-			au, err := resolve(base, a.URI)
-			if err != nil {
-				return nil, err
+			var au string
+			if a.URI != "" {
+				var err error
+				if au, err = resolve(base, a.URI); err != nil {
+					return nil, err
+				}
 			}
 			out.Audio = append(out.Audio, Rendition{
 				Type: "AUDIO", GroupID: a.GroupId, Name: a.Name, Language: a.Language, URL: au,

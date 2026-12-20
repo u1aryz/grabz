@@ -78,6 +78,54 @@ func TestHashStartingFileIsDirect(t *testing.T) {
 	}
 }
 
+func TestMuxedDefaultAudioSkipsSeparateAudioTrack(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/master.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("#EXTM3U\n" +
+			"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,AUTOSELECT=YES\n" +
+			"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Japanese\",LANGUAGE=\"ja\",AUTOSELECT=YES,URI=\"ja.m3u8\"\n" +
+			"#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,AUDIO=\"aud\"\n" +
+			"vid.m3u8\n"))
+	})
+	mux.HandleFunc("/vid.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nvid.ts\n#EXT-X-ENDLIST\n"))
+	})
+	mux.HandleFunc("/ja.m3u8", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nja.ts\n#EXT-X-ENDLIST\n"))
+	})
+	mux.HandleFunc("/vid.ts", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("VIDEO")) })
+	mux.HandleFunc("/ja.ts", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("JAPANESE")) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	out := filepath.Join(dir, "clip.ts")
+	o := opts(srv.URL+"/master.m3u8", out)
+	o.Progress = progress.ModeJSON
+	o.AudioLang = "en"
+	var stdout bytes.Buffer
+	if err := Run(context.Background(), o, &stdout, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "clip.audio.ts")); !os.IsNotExist(err) {
+		t.Fatal("separate audio file must not be created when default audio is muxed")
+	}
+	if strings.Contains(stdout.String(), "\"type\":\"warning\"") {
+		t.Fatalf("unexpected warning for muxed language match: %s", stdout.String())
+	}
+
+	dir2 := t.TempDir()
+	out2 := filepath.Join(dir2, "clip.ts")
+	o2 := opts(srv.URL+"/master.m3u8", out2)
+	o2.AudioLang = "ja"
+	if err := Run(context.Background(), o2, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir2, "clip.audio.ts")); err != nil || string(b) != "JAPANESE" {
+		t.Fatalf("ja audio = %q, %v", b, err)
+	}
+}
+
 func TestExistingOutputFailsBeforeNetwork(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "o.mp4")
 	_ = os.WriteFile(out, []byte("x"), 0o644)

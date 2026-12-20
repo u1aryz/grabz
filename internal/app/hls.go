@@ -118,7 +118,7 @@ func (s *session) loadTracks(ctx context.Context, pl hls.Parsed) ([]*hlsTrack, e
 		}
 	}
 	tracks := []*hlsTrack{{name: "video", media: media}}
-	if rend != nil {
+	if rend != nil && rend.URL != "" {
 		audio, err := hls.LoadMedia(ctx, s.client, rend.URL)
 		if err != nil {
 			return nil, err

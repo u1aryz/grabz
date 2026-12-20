@@ -46,6 +46,28 @@ func TestParseMaster(t *testing.T) {
 	}
 }
 
+func TestParseMasterKeepsMuxedAudioRendition(t *testing.T) {
+	body := "#EXTM3U\n" +
+		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,AUTOSELECT=YES\n" +
+		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Japanese\",LANGUAGE=\"ja\",AUTOSELECT=YES,URI=\"audio/ja.m3u8\"\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,AUDIO=\"aud\"\n" +
+		"vid.m3u8\n"
+	p, err := Parse([]byte(body), "https://host.example/vod/master.m3u8")
+	if err != nil || p.Master == nil || len(p.Master.Variants) != 1 {
+		t.Fatalf("parse: %+v %v", p, err)
+	}
+	rs := p.Master.Variants[0].Audio
+	if len(rs) != 2 || rs[0].URL != "" || rs[1].URL != "https://host.example/vod/audio/ja.m3u8" {
+		t.Fatalf("audio renditions = %+v", rs)
+	}
+	if r := PickAudio(rs, ""); r == nil || r.Language != "en" || r.URL != "" {
+		t.Errorf("default audio = %+v, want muxed en", r)
+	}
+	if r := PickAudio(rs, "ja"); r == nil || r.URL != "https://host.example/vod/audio/ja.m3u8" {
+		t.Errorf("ja audio = %+v", r)
+	}
+}
+
 func TestSelect(t *testing.T) {
 	m := mustMaster(t)
 	tests := []struct {

@@ -129,7 +129,8 @@ type Variant struct {
 	Codecs        string
 	FrameRate     float64
 	AudioGroup    string
-	// Audio holds the audio renditions of AudioGroup that have their own playlist.
+	// Audio holds the audio renditions of AudioGroup; an empty URL means the rendition is
+	// muxed into the variant itself.
 	Audio []Rendition
 }
 
