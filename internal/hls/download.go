@@ -13,6 +13,9 @@ import (
 	"github.com/u1aryz/grabz/internal/progress"
 )
 
+// maxSegmentSize bounds a single buffered segment or init section.
+var maxSegmentSize int64 = 512 << 20
+
 // DownloadOptions configures Download.
 type DownloadOptions struct {
 	// Limiter bounds segments in flight, including finished ones waiting to be written.
@@ -112,6 +115,9 @@ func (f *fetcher) segment(ctx context.Context, seg Segment) ([]byte, error) {
 
 // blob fetches one resource (optionally a byte range) and decrypts it when key is set.
 func (f *fetcher) blob(ctx context.Context, url string, rng *ByteRange, key *Key, seq uint64) ([]byte, error) {
+	if rng != nil && rng.Length > maxSegmentSize {
+		return nil, fmt.Errorf("segment %s larger than %d bytes", url, maxSegmentSize)
+	}
 	var hdr http.Header
 	if rng != nil {
 		hdr = http.Header{"Range": {rng.Header()}}
@@ -122,10 +128,12 @@ func (f *fetcher) blob(ctx context.Context, url string, rng *ByteRange, key *Key
 		if err != nil {
 			return err
 		}
-		cr := &countingReader{r: body, track: f.track}
+		cr := &countingReader{r: io.LimitReader(body, maxSegmentSize+1), track: f.track}
 		b, err := io.ReadAll(cr)
 		switch {
 		case err != nil:
+		case int64(len(b)) > maxSegmentSize:
+			err = fmt.Errorf("segment %s larger than %d bytes", url, maxSegmentSize)
 		case len(b) == 0:
 			err = httpx.Retryable(errors.New("empty response body"))
 		case rng != nil && int64(len(b)) != rng.Length:

@@ -206,6 +206,29 @@ func TestDownloadDecryptsDerivedIVAndFetchesKeyOnce(t *testing.T) {
 	}
 }
 
+func TestDownloadRejectsOversizedSegmentWithoutReadingItAll(t *testing.T) {
+	prev := maxSegmentSize
+	maxSegmentSize = 1024
+	t.Cleanup(func() { maxSegmentSize = prev })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := make([]byte, 4096)
+		for r.Context().Err() == nil {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	m := &Media{Segments: []Segment{{URL: srv.URL + "/s"}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	err := Download(ctx, testClient(), m, &bytes.Buffer{}, DownloadOptions{Limiter: NewLimiter(1), Track: &countTrack{}})
+	if err == nil || !strings.Contains(err.Error(), "larger than 1024 bytes") {
+		t.Fatalf("err=%v, want a segment size error before the deadline", err)
+	}
+}
+
 func TestDownloadRejectsOversizedKeyWithoutReadingItAll(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/key" {

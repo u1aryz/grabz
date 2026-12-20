@@ -14,7 +14,7 @@ import (
 	"github.com/u1aryz/grabz/internal/httpx"
 )
 
-// decrypt returns the AES-128-CBC plaintext of data with PKCS#7 padding removed.
+// decrypt decrypts data in place with AES-128-CBC and removes PKCS#7 padding.
 func decrypt(data, key []byte, iv [16]byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -23,13 +23,12 @@ func decrypt(data, key []byte, iv [16]byte) ([]byte, error) {
 	if len(data) == 0 || len(data)%aes.BlockSize != 0 {
 		return nil, fmt.Errorf("encrypted data length %d is not a multiple of %d", len(data), aes.BlockSize)
 	}
-	out := make([]byte, len(data))
-	cipher.NewCBCDecrypter(block, iv[:]).CryptBlocks(out, data)
-	pad := int(out[len(out)-1])
-	if pad == 0 || pad > aes.BlockSize || !bytes.Equal(out[len(out)-pad:], bytes.Repeat(out[len(out)-1:], pad)) {
+	cipher.NewCBCDecrypter(block, iv[:]).CryptBlocks(data, data)
+	pad := int(data[len(data)-1])
+	if pad == 0 || pad > aes.BlockSize || !bytes.Equal(data[len(data)-pad:], bytes.Repeat(data[len(data)-1:], pad)) {
 		return nil, errors.New("invalid PKCS#7 padding (wrong key?)")
 	}
-	return out[:len(out)-pad], nil
+	return data[:len(data)-pad], nil
 }
 
 // keyCache fetches each key URI once.
