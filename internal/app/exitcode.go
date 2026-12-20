@@ -38,6 +38,7 @@ var errorTable = []errorClass{
 	{func(err error) bool { return errors.Is(err, context.Canceled) }, ExitInterrupted, "interrupted"},
 	{isType[*UsageError], ExitUsage, "usage"},
 	{isType[*outfile.ExistsError], ExitUsage, "usage"},
+	{isType[*outfile.DirError], ExitUsage, "usage"},
 	{isType[*httpx.Error], ExitHTTP, "http"},
 	{isType[*hls.UnsupportedError], ExitUnsupported, "unsupported"},
 	{isType[*remux.Error], ExitRemux, "remux"},

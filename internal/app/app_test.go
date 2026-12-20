@@ -160,6 +160,20 @@ func TestExistingOutputFailsBeforeNetwork(t *testing.T) {
 	if code, _ := Classify(err); code != ExitUsage {
 		t.Fatalf("err=%v code=%d", err, code)
 	}
+
+	dirOpts := opts("http://127.0.0.1:1/v.mp4", t.TempDir())
+	dirOpts.Force = true
+	err = Run(context.Background(), dirOpts, &bytes.Buffer{}, &bytes.Buffer{})
+	if code, _ := Classify(err); code != ExitUsage {
+		t.Fatalf("dir with force: err=%v code=%d", err, code)
+	}
+
+	dotOpts := opts("http://127.0.0.1:1/v.mp4", filepath.Join(t.TempDir(), "out."))
+	dotOpts.Remux = true
+	err = Run(context.Background(), dotOpts, &bytes.Buffer{}, &bytes.Buffer{})
+	if code, _ := Classify(err); code != ExitUsage {
+		t.Fatalf("trailing dot remux: err=%v code=%d", err, code)
+	}
 }
 
 type cancelAtEndReporter struct {

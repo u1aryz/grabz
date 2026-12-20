@@ -77,7 +77,7 @@ type session struct {
 func run(ctx, finish context.Context, opts Options, rep progress.Reporter, stdout io.Writer) error {
 	s := &session{opts: opts, rep: rep, stdout: stdout, finish: finish}
 	if opts.Remux && !opts.List {
-		if opts.Output != "" && filepath.Ext(opts.Output) == "" {
+		if ext := filepath.Ext(opts.Output); opts.Output != "" && (ext == "" || ext == ".") {
 			return Usagef("--remux needs an extension on -o %q to pick the container (for example .mp4 or .mkv)", opts.Output)
 		}
 		var err error

@@ -19,6 +19,13 @@ func (e *ExistsError) Error() string {
 	return fmt.Sprintf("output file %q already exists (use --force to overwrite)", e.Path)
 }
 
+// DirError reports an output path that names an existing directory.
+type DirError struct{ Path string }
+
+func (e *DirError) Error() string {
+	return fmt.Sprintf("output path %q is a directory", e.Path)
+}
+
 // Target is an output file written through a temp file and renamed on success.
 type Target struct {
 	Final string
@@ -26,12 +33,17 @@ type Target struct {
 	kept  bool
 }
 
-// Check returns an *ExistsError when final exists and force is false.
+// Check returns a *DirError when final is an existing directory, or an *ExistsError
+// when final exists and force is false.
 func Check(final string, force bool) error {
-	if force {
+	fi, err := os.Lstat(final)
+	if err != nil {
 		return nil
 	}
-	if _, err := os.Lstat(final); err == nil {
+	if fi.IsDir() {
+		return &DirError{Path: final}
+	}
+	if !force {
 		return &ExistsError{Path: final}
 	}
 	return nil

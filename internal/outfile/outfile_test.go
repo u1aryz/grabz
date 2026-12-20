@@ -20,6 +20,13 @@ func TestExistingFileNeedsForce(t *testing.T) {
 	if _, err := New(p, true); err != nil {
 		t.Fatal(err)
 	}
+	dir := t.TempDir()
+	for _, force := range []bool{false, true} {
+		var de *DirError
+		if _, err := New(dir, force); !errors.As(err, &de) {
+			t.Fatalf("force=%v: err=%v, want *DirError", force, err)
+		}
+	}
 }
 
 func TestCommitReplacesAndCreatesParents(t *testing.T) {
