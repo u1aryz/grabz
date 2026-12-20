@@ -240,6 +240,55 @@ func TestDownloadRejectsOversizedSegmentWithoutReadingItAll(t *testing.T) {
 	}
 }
 
+func TestDownloadRetriesEmptyKeyResponse(t *testing.T) {
+	key := bytes.Repeat([]byte{5}, 16)
+	var keyHits atomic.Int32
+	k := &Key{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/key" {
+			if keyHits.Add(1) == 1 {
+				return
+			}
+			_, _ = w.Write(key)
+			return
+		}
+		_, _ = w.Write(encrypt(t, []byte("hello"), key, k.IVFor(0)))
+	}))
+	defer srv.Close()
+	k.URL = srv.URL + "/key"
+	c := httpx.New(httpx.Config{Retries: 1, Timeout: 5 * time.Second, Backoff: time.Millisecond})
+	var out bytes.Buffer
+	if err := Download(t.Context(), c, &Media{Segments: []Segment{{URL: srv.URL + "/s0", Key: k}}}, &out, DownloadOptions{Limiter: NewLimiter(1), Track: &countTrack{}}); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "hello" || keyHits.Load() != 2 {
+		t.Fatalf("out=%q keyHits=%d", out.String(), keyHits.Load())
+	}
+}
+
+func TestKeyCacheEvictsOldestEntries(t *testing.T) {
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		mu.Unlock()
+		_, _ = w.Write(bytes.Repeat([]byte{1}, 16))
+	}))
+	defer srv.Close()
+
+	kc := newKeyCache(testClient())
+	kc.max = 2
+	for _, p := range []string{"/k1", "/k2", "/k3", "/k2", "/k1"} {
+		if _, err := kc.get(t.Context(), srv.URL+p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if hits["/k1"] != 2 || hits["/k2"] != 1 || hits["/k3"] != 1 {
+		t.Fatalf("hits=%v, want k1 evicted (2) and k2/k3 cached (1)", hits)
+	}
+}
+
 func TestDownloadRejectsOversizedKeyWithoutReadingItAll(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/key" {

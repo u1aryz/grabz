@@ -31,11 +31,16 @@ func decrypt(data, key []byte, iv [16]byte) ([]byte, error) {
 	return data[:len(data)-pad], nil
 }
 
-// keyCache fetches each key URI once.
+const defaultMaxCachedKeys = 64
+
+// keyCache fetches each key URI once and bounds its map size for long-running live
+// streams that rotate key URIs.
 type keyCache struct {
-	c  *httpx.Client
-	mu sync.Mutex
-	m  map[string]*keyEntry
+	c     *httpx.Client
+	mu    sync.Mutex
+	m     map[string]*keyEntry
+	order []string
+	max   int
 }
 
 type keyEntry struct {
@@ -45,22 +50,35 @@ type keyEntry struct {
 }
 
 func newKeyCache(c *httpx.Client) *keyCache {
-	return &keyCache{c: c, m: map[string]*keyEntry{}}
+	return &keyCache{c: c, m: map[string]*keyEntry{}, max: defaultMaxCachedKeys}
 }
 
 func (kc *keyCache) get(ctx context.Context, url string) ([]byte, error) {
 	kc.mu.Lock()
 	e, ok := kc.m[url]
 	if !ok {
+		if kc.max > 0 && len(kc.order) >= kc.max {
+			delete(kc.m, kc.order[0])
+			copy(kc.order, kc.order[1:])
+			kc.order[len(kc.order)-1] = ""
+			kc.order = kc.order[:len(kc.order)-1]
+		}
 		e = &keyEntry{}
 		kc.m[url] = e
+		kc.order = append(kc.order, url)
 	}
 	kc.mu.Unlock()
 	e.once.Do(func() {
 		e.err = kc.c.Fetch(ctx, url, nil, func(resp *http.Response) error {
 			b, err := io.ReadAll(io.LimitReader(resp.Body, aes.BlockSize+1))
+			if err != nil {
+				return err
+			}
+			if len(b) == 0 {
+				return httpx.Retryable(errors.New("empty key response body"))
+			}
 			e.key = b
-			return err
+			return nil
 		})
 		switch {
 		case e.err != nil:
