@@ -47,17 +47,32 @@ func (s *session) fetchTracks(ctx context.Context, tracks []*hlsTrack, live bool
 		t.track = s.rep.Track(t.name, progress.Unknown, total)
 		g.Go(func() error { return s.fetchTrack(gctx, t, limiter, live) })
 	}
-	if err := g.Wait(); err != nil {
-		if !live || tracks[0].written == 0 {
-			return nil, err
+	waitErr := g.Wait()
+	var recorded, total int
+	for _, t := range tracks {
+		if t.written > 0 {
+			recorded++
+			total += t.written
 		}
-		lost = err
-		s.rep.Warn(fmt.Sprintf("the live recording stopped early (%v); saving the %d segment(s) recorded so far", err, tracks[0].written))
-	} else if live && tracks[0].written == 0 {
+	}
+	if waitErr != nil {
+		if !live || recorded == 0 {
+			return nil, waitErr
+		}
+		lost = waitErr
+		s.rep.Warn(fmt.Sprintf("the live recording stopped early (%v); saving the %d segment(s) recorded so far", waitErr, total))
+	} else if live && recorded == 0 {
 		if err := ctx.Err(); errors.Is(err, context.Canceled) {
 			return nil, err
 		}
 		return nil, errNoLiveSegments
+	}
+	if live && recorded < len(tracks) {
+		for _, t := range tracks {
+			if t.written == 0 {
+				s.rep.Warn(fmt.Sprintf("the %s track recorded no segments; omitting it from the saved output", t.name))
+			}
+		}
 	}
 	for _, t := range tracks {
 		t.track.Finish()

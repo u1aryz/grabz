@@ -82,9 +82,11 @@ func (s *session) downloadHLS(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	raws := make([]*outfile.Target, len(tracks))
-	for i, t := range tracks {
-		raws[i] = t.target
+	raws := make([]*outfile.Target, 0, len(tracks))
+	for _, t := range tracks {
+		if !live || t.written > 0 {
+			raws = append(raws, t.target)
+		}
 	}
 	if err := s.commit(ctx, final, raws, live); err != nil {
 		return err
