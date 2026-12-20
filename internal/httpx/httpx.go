@@ -71,6 +71,17 @@ func New(cfg Config) *Client {
 	if cfg.Backoff <= 0 {
 		cfg.Backoff = defaultBackoff
 	}
+	if len(cfg.Headers) > 0 {
+		norm := make(http.Header, len(cfg.Headers))
+		for k, vs := range cfg.Headers {
+			if len(vs) == 0 {
+				continue
+			}
+			ck := http.CanonicalHeaderKey(k)
+			norm[ck] = append(norm[ck], vs...)
+		}
+		cfg.Headers = norm
+	}
 	dialer := &net.Dialer{Timeout: cfg.Timeout, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
@@ -80,7 +91,19 @@ func New(cfg Config) *Client {
 		MaxIdleConnsPerHost:   64,
 		ForceAttemptHTTP2:     true,
 	}
-	return &Client{cfg: cfg, http: &http.Client{Transport: tr}}
+	hc := &http.Client{
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if prev := via[len(via)-1]; prev.Host != "" && req.URL.Host == prev.URL.Host {
+				req.Host = prev.Host
+			}
+			return nil
+		},
+	}
+	return &Client{cfg: cfg, http: hc}
 }
 
 // Retryable marks err as worth retrying when returned from a Fetch handler.
@@ -185,8 +208,10 @@ func (c *Client) attempt(ctx context.Context, url string, extra http.Header, han
 		return ra, &Error{URL: url, Status: resp.StatusCode, Err: errors.New(resp.Status)}
 	}
 	body := &stallBody{rc: resp.Body, ctx: reqCtx, timeout: c.cfg.Timeout}
-	body.timer = time.AfterFunc(c.cfg.Timeout, func() { cancel(errStalled) })
-	defer body.timer.Stop()
+	if c.cfg.Timeout > 0 {
+		body.timer = time.AfterFunc(c.cfg.Timeout, func() { cancel(errStalled) })
+		defer body.timer.Stop()
+	}
 	resp.Body = body
 	if err := handle(resp); err != nil {
 		if ctx.Err() != nil {
@@ -218,7 +243,7 @@ type stallBody struct {
 
 func (b *stallBody) Read(p []byte) (int, error) {
 	n, err := b.rc.Read(p)
-	if n > 0 {
+	if n > 0 && b.timer != nil {
 		b.timer.Reset(b.timeout)
 	}
 	if err != nil && err != io.EOF {

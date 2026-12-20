@@ -126,6 +126,51 @@ func TestHeaderHostNotSentToRedirectTargetOnAnotherHost(t *testing.T) {
 	}
 }
 
+func TestHeaderHostKeptOnSameHostRedirect(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/final", http.StatusFound)
+			return
+		}
+		got = r.Host
+	}))
+	defer srv.Close()
+	c := New(Config{Headers: http.Header{"Host": {"video.example"}}, Timeout: time.Second})
+	if _, err := get(context.Background(), c, srv.URL+"/start", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got != "video.example" {
+		t.Errorf("Host = %q, want %q", got, "video.example")
+	}
+}
+
+func TestNonCanonicalAndEmptyHeadersAndZeroTimeout(t *testing.T) {
+	var gotHost string
+	var gotRange []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		gotRange = r.Header.Values("Range")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+	c := New(Config{
+		Headers: http.Header{
+			"range": {"bytes=0-1"},
+			"host":  {"canon.example"},
+			"X-Nil": {},
+		},
+	})
+	b, err := get(context.Background(), c, srv.URL, nil)
+	if err != nil || string(b) != "ok" || gotHost != "canon.example" || len(gotRange) != 0 {
+		t.Fatalf("b=%q host=%q range=%v err=%v", b, gotHost, gotRange, err)
+	}
+	cEmptyHost := New(Config{Headers: http.Header{"Host": {}}})
+	if _, err := get(context.Background(), cEmptyHost, srv.URL, nil); err != nil {
+		t.Fatalf("empty Host slice failed: %v", err)
+	}
+}
+
 func TestRetryStatusThenSuccess(t *testing.T) {
 	for _, status := range []int{404, 429, 500, 503} {
 		var n atomic.Int32
