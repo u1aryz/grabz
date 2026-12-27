@@ -200,6 +200,7 @@ EXIT CODES:
 | `mise run lint` | golangci-lint |
 | `mise run fmt` | フォーマット |
 | `mise run check` | フォーマット確認、lint、テスト |
+| `mise run release` | 対話形式でバージョンバンプを選択しタグ作成・push |
 | `mise run release:snapshot` | GoReleaser のスナップショットビルド |
 | `mise run tidy` | `go mod tidy` |
 

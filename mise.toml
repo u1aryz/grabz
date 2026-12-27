@@ -31,6 +31,11 @@ golangci-lint run
 go test -race ./...
 '''
 
+[tasks.release]
+description = "Interactively select a version bump, create git tag, and push"
+raw = true
+run = "go run ./tools/release"
+
 [tasks."release:snapshot"]
 description = "Build a local GoReleaser snapshot"
 run = "goreleaser release --snapshot --clean"
